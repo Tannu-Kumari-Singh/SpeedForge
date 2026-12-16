@@ -1,0 +1,34 @@
+# Build & Packaging Artifacts
+build/
+dist/
+*.egg-info/
+Output/
+packaging/*.exe
+packaging/*.zip
+packaging/*.sha256
+
+# Python Caches & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Runtime State & Partial Downloads
+*.part
+*.part.meta.json
+*.segments/
+server_token.json
+server_state.json
+queue.json
+
+# Local Media / Test Downloads
+*.mkv
+*.mp4
+*.bin
+*.dat
+*.iso
+*.zip
+!packaging/extension.zip

@@ -1,0 +1,18 @@
+# Core Runtime Dependencies
+aiohttp>=3.9
+psutil>=5.9
+rich>=13.7
+
+# Transport Backends (HTTP/2 & Chrome TLS Impersonation)
+httpx[http2]>=0.27
+curl_cffi>=0.7
+
+# Windows System Tray GUI & Icon Generation
+pystray>=0.19
+Pillow>=10.0
+
+# Media Extractor Support (--extract-media)
+yt-dlp>=2024.10
+
+# Optional BitTorrent / Magnet Bonding (install separately when Python wheel available for your Python version)
+# libtorrent>=2.0

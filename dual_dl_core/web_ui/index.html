@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SpeedForge — Dual-Network Download Dashboard</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #090d16;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #0f1f3a 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .container { max-width: 1080px; margin: 0 auto; padding: 24px 20px 48px; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #0ea5e9, #22c55e);
+      display: grid;
+      place-items: center;
+      font-weight: 900;
+      color: #031525;
+      font-size: 16px;
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+    .subtitle { font-size: 12px; color: var(--muted); }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .card {
+      background: rgba(17, 24, 39, 0.9);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .stat-val { font-size: 24px; font-weight: 700; color: var(--cyan); }
+    .stat-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .spark-card { margin-bottom: 18px; }
+    svg#sparkline { width: 100%; height: 96px; display: block; }
+    .form-grid {
+      display: grid;
+      grid-template-columns: 2fr 1fr auto;
+      gap: 10px;
+      align-items: end;
+    }
+    @media (max-width: 760px) { .form-grid { grid-template-columns: 1fr; } }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+    input, textarea, select {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0b1220;
+      color: var(--text);
+      font-size: 13px;
+    }
+    button {
+      padding: 9px 14px;
+      border-radius: 8px;
+      border: none;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13px;
+      background: var(--surface-2);
+      color: var(--text);
+    }
+    button:hover { filter: brightness(1.12); }
+    button.primary { background: linear-gradient(135deg, var(--cyan), var(--green)); color: #05202e; }
+    button.sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
+    button.danger { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    .advanced {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .jobs-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+    .job-row {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .job-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .job-title { font-weight: 600; font-size: 14px; word-break: break-all; }
+    .status-tag {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--cyan);
+    }
+    .status-tag.completed { background: rgba(34, 197, 94, 0.18); color: var(--green); }
+    .status-tag.failed { background: rgba(239, 68, 68, 0.18); color: var(--red); }
+    .status-tag.paused { background: rgba(245, 158, 11, 0.18); color: var(--amber); }
+    .progress-track {
+      height: 8px;
+      background: #0b1220;
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 9px 0;
+    }
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--cyan), var(--green));
+      transition: width 0.25s ease;
+    }
+    .job-foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
+    .ifaces-split { font-size: 11px; color: var(--muted); margin-top: 6px; }
+    .token-banner {
+      border: 1px solid var(--amber);
+      background: rgba(245, 158, 11, 0.08);
+      margin-bottom: 18px;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo">SF</div>
+        <div>
+          <h1>SpeedForge</h1>
+          <div class="subtitle">Multi-Interface Bandwidth Combiner (Wi-Fi + Phone 5G)</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span class="pill"><span id="connDot" class="dot"></span><span id="connLabel">Connecting</span></span>
+        <button class="sm" id="checkUpdateBtn">Check Updates</button>
+      </div>
+    </header>
+
+    <div id="tokenCard" class="card token-banner">
+      <div style="font-weight:600;color:var(--amber);margin-bottom:6px;">Authenticate Local Dashboard</div>
+      <div style="display:flex;gap:8px;">
+        <input type="password" id="tokenInput" placeholder="Paste daemon bearer token printed in terminal" />
+        <button class="primary" id="saveTokenBtn">Connect</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <div class="stat-label">Combined Throughput</div>
+        <div class="stat-val" id="totalSpeed">0.0 MB/s</div>
+        <div class="stat-sub" id="totalMbps">0 Mbps</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">Active Adapters</div>
+        <div class="stat-val" id="ifaceCount">0</div>
+        <div class="stat-sub" id="ifaceSummary">Waiting for daemon...</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">Queue Status</div>
+        <div class="stat-val" id="activeJobsCount">0 active</div>
+        <div class="stat-sub" id="completedCount">0 completed</div>
+      </div>
+    </div>
+
+    <div class="card spark-card">
+      <div class="stat-label">Live Speed History (Last 60 Samples)</div>
+      <svg id="sparkline" viewBox="0 0 600 96" preserveAspectRatio="none">
+        <polyline id="sparkPoly" fill="none" stroke="#38bdf8" stroke-width="2.5" points="0,92 600,92" />
+      </svg>
+    </div>
+
+    <div class="card" style="margin-bottom:18px;">
+      <div class="form-grid">
+        <div>
+          <label for="urlInput">Download URL (HTTP/HTTPS, .m3u8/.mpd, magnet:?, or media page)</label>
+          <input id="urlInput" type="url" placeholder="https://fsn1-speed.hetzner.com/1GB.bin" />
+        </div>
+        <div>
+          <label for="filenameInput">Optional Output Filename</label>
+          <input id="filenameInput" type="text" placeholder="auto-detect" />
+        </div>
+        <button class="primary" id="addBtn">Start Download</button>
+      </div>
+      <div class="advanced">
+        <div>
+          <label for="mirrorsInput">Optional Mirrors (comma-separated URLs)</label>
+          <input id="mirrorsInput" type="text" placeholder="https://nbg1-speed.hetzner.com/1GB.bin" />
+        </div>
+        <div style="display:flex;gap:14px;align-items:center;padding-top:18px;">
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--text);">
+            <input type="checkbox" id="extractChk" style="width:auto;" /> Auto-extract zip/tar
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--text);">
+            <input type="checkbox" id="mediaChk" style="width:auto;" /> Media extractor (yt-dlp)
+          </label>
+        </div>
+      </div>
+      <div id="addMsg" style="font-size:12px;margin-top:8px;color:var(--muted);"></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="font-weight:600;">Downloads</div>
+        <span class="subtitle" id="updateNotice"></span>
+      </div>
+      <div id="jobsList" class="jobs-list">
+        <div class="subtitle" style="padding:12px 0;">No downloads yet.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const TOKEN_KEY = "speedforge_token";
+    const historyBps = new Array(60).fill(0);
+    let eventSource = null;
+
+    function getToken() {
+      if (location.hash.startsWith("#token=")) {
+        const tok = decodeURIComponent(location.hash.slice(7)).trim();
+        if (tok) {
+          localStorage.setItem(TOKEN_KEY, tok);
+          history.replaceState(null, "", location.pathname);
+        }
+      }
+      return localStorage.getItem(TOKEN_KEY) || "";
+    }
+
+    function fmtBytes(n) {
+      if (!n || n <= 0) return "0 B";
+      const u = ["B", "KB", "MB", "GB", "TB"];
+      let i = 0, v = n;
+      while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+      return `${v.toFixed(i === 0 ? 0 : 1)} ${u[i]}`;
+    }
+
+    function fmtSpeed(bps) {
+      if (!bps || bps <= 0) return "0.0 MB/s";
+      return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+    }
+
+    async function api(path, opts = {}) {
+      const tok = getToken();
+      const headers = { ...(opts.headers || {}), Authorization: `Bearer ${tok}` };
+      const resp = await fetch(path, { ...opts, headers });
+      if (resp.status === 401) {
+        document.getElementById("tokenCard").style.display = "block";
+        throw new Error("Unauthorized");
+      }
+      if (!resp.ok) throw new Error(await resp.text());
+      return resp.json();
+    }
+
+    function updateSparkline(bps) {
+      historyBps.push(bps);
+      if (historyBps.length > 60) historyBps.shift();
+      const maxVal = Math.max(1024 * 1024, ...historyBps);
+      const pts = historyBps.map((v, idx) => {
+        const x = (idx / 59) * 600;
+        const y = 92 - (v / maxVal) * 84;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(" ");
+      document.getElementById("sparkPoly").setAttribute("points", pts);
+    }
+
+    function renderJobs(jobs) {
+      const active = jobs.filter(j => j.status === "downloading");
+      const done = jobs.filter(j => j.status === "completed");
+      const totalBps = active.reduce((acc, j) => acc + (j.speed_bps || 0), 0);
+
+      document.getElementById("totalSpeed").textContent = fmtSpeed(totalBps);
+      document.getElementById("totalMbps").textContent = `${((totalBps * 8) / 1e6).toFixed(1)} Mbps`;
+      document.getElementById("activeJobsCount").textContent = `${active.length} active`;
+      document.getElementById("completedCount").textContent = `${done.length} completed / ${jobs.length} total`;
+      updateSparkline(totalBps);
+
+      const list = document.getElementById("jobsList");
+      if (!jobs.length) {
+        list.innerHTML = '<div class="subtitle" style="padding:12px 0;">No downloads yet.</div>';
+        return;
+      }
+
+      list.innerHTML = "";
+      for (const job of jobs) {
+        const row = document.createElement("div");
+        row.className = "job-row";
+        const split = Object.entries(job.interfaces || {})
+          .map(([k, v]) => `${k}: ${fmtBytes(v.bytes)} (${fmtSpeed(v.bps)}, w=${v.workers || "-"})`)
+          .join("  |  ");
+
+        row.innerHTML = `
+          <div class="job-head">
+            <div class="job-title">${job.filename || job.url}</div>
+            <span class="status-tag ${job.status}">${job.status}</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" style="width:${job.progress_pct || 0}%"></div></div>
+          <div class="job-foot">
+            <span>${fmtBytes(job.completed_bytes)} / ${job.total_size ? fmtBytes(job.total_size) : "?"} (${job.progress_pct || 0}%)</span>
+            <span>${job.status === "downloading" ? fmtSpeed(job.speed_bps) + " (" + ((job.speed_bps * 8) / 1e6).toFixed(0) + " Mbps)" : ""}</span>
+            <div style="display:flex;gap:6px;" class="actions"></div>
+          </div>
+          ${split ? `<div class="ifaces-split">${split}</div>` : ""}
+          ${job.error ? `<div class="ifaces-split" style="color:#fca5a5;">${job.error}</div>` : ""}
+        `;
+
+        const act = row.querySelector(".actions");
+        const addBtn = (text, fn, cls = "sm") => {
+          const b = document.createElement("button");
+          b.textContent = text;
+          b.className = cls;
+          b.onclick = async () => { await fn(); await refreshOnce(); };
+          act.appendChild(b);
+        };
+        if (job.status === "downloading" || job.status === "queued") {
+          addBtn("Pause", () => api(`/api/downloads/${job.id}/pause`, { method: "POST" }));
+        }
+        if (job.status === "paused" || job.status === "failed") {
+          addBtn("Resume", () => api(`/api/downloads/${job.id}/resume`, { method: "POST" }));
+        }
+        if (job.status === "downloading" || job.status === "queued" || job.status === "paused") {
+          addBtn("Cancel", () => api(`/api/downloads/${job.id}/cancel`, { method: "POST" }), "sm danger");
+        } else {
+          addBtn("Remove", () => api(`/api/downloads/${job.id}`, { method: "DELETE" }));
+        }
+        list.appendChild(row);
+      }
+    }
+
+    async function refreshOnce() {
+      try {
+        const [ifRes, dlRes] = await Promise.all([api("/api/interfaces"), api("/api/downloads")]);
+        document.getElementById("tokenCard").style.display = "none";
+        document.getElementById("connDot").classList.add("ok");
+        document.getElementById("connLabel").textContent = "Online";
+        const ifaces = ifRes.interfaces || [];
+        document.getElementById("ifaceCount").textContent = String(ifaces.length);
+        document.getElementById("ifaceSummary").textContent = ifaces.length
+          ? ifaces.map(i => `${i.name} (${i.ip})`).join(" + ")
+          : "No active interfaces";
+        renderJobs(dlRes.jobs || []);
+      } catch {
+        document.getElementById("connDot").classList.remove("ok");
+        document.getElementById("connLabel").textContent = "Disconnected";
+      }
+    }
+
+    function connectSSE() {
+      if (eventSource) eventSource.close();
+      const tok = getToken();
+      if (!tok) {
+        document.getElementById("tokenCard").style.display = "block";
+        return;
+      }
+      eventSource = new EventSource(`/api/events?token=${encodeURIComponent(tok)}`);
+      eventSource.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          document.getElementById("connDot").classList.add("ok");
+          document.getElementById("connLabel").textContent = "Live";
+          if (data.jobs) renderJobs(data.jobs);
+        } catch {}
+      };
+      eventSource.onerror = () => {
+        document.getElementById("connDot").classList.remove("ok");
+        document.getElementById("connLabel").textContent = "Reconnecting";
+      };
+    }
+
+    document.getElementById("saveTokenBtn").addEventListener("click", () => {
+      const val = document.getElementById("tokenInput").value.trim();
+      if (val) {
+        localStorage.setItem(TOKEN_KEY, val);
+        refreshOnce();
+        connectSSE();
+      }
+    });
+
+    document.getElementById("addBtn").addEventListener("click", async () => {
+      const url = document.getElementById("urlInput").value.trim();
+      const filename = document.getElementById("filenameInput").value.trim();
+      const mirrors = document.getElementById("mirrorsInput").value
+        .split(",").map(s => s.trim()).filter(Boolean);
+      const extract = document.getElementById("extractChk").checked;
+      const extract_media = document.getElementById("mediaChk").checked;
+      const msg = document.getElementById("addMsg");
+      if (!url) { msg.textContent = "Please enter a URL."; return; }
+      try {
+        await api("/api/downloads", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, filename: filename || undefined, mirrors, extract, extract_media })
+        });
+        document.getElementById("urlInput").value = "";
+        document.getElementById("filenameInput").value = "";
+        msg.style.color = "#22c55e";
+        msg.textContent = "Download queued!";
+        await refreshOnce();
+      } catch (err) {
+        msg.style.color = "#ef4444";
+        msg.textContent = err.message;
+      }
+    });
+
+    document.getElementById("checkUpdateBtn").addEventListener("click", async () => {
+      const notice = document.getElementById("updateNotice");
+      notice.textContent = "Checking GitHub Releases...";
+      try {
+        const res = await api("/api/updates");
+        if (res.update_available) {
+          notice.textContent = `Update available: v${res.latest_version} — ${res.release_url}`;
+        } else {
+          notice.textContent = `Up to date (v${res.current_version})`;
+        }
+      } catch (err) {
+        notice.textContent = `Update check error: ${err.message}`;
+      }
+    });
+
+    refreshOnce();
+    connectSSE();
+    setInterval(refreshOnce, 4000);
+  </script>
+</body>
+</html>
