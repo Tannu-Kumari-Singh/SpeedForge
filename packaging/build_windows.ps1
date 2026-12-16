@@ -37,14 +37,17 @@ if (Test-Path $ExtZip) { Remove-Item $ExtZip -Force }
 Compress-Archive -Path (Join-Path $Root "extension\*") -DestinationPath $ExtZip -CompressionLevel Optimal
 
 if (-not $SkipInstaller) {
-    $iscc = Get-Command "iscc.exe" -ErrorAction SilentlyContinue
-    if (-not $iscc) {
+    $isccCmd = Get-Command "iscc.exe" -ErrorAction SilentlyContinue
+    $isccExe = $null
+    if ($isccCmd) {
+        $isccExe = $isccCmd.Source
+    } else {
         $defaultIscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-        if (Test-Path $defaultIscc) { $iscc = Get-Item $defaultIscc }
+        if (Test-Path $defaultIscc) { $isccExe = $defaultIscc }
     }
-    if ($iscc) {
-        Write-Host "==> Compiling Inno Setup installer via $($iscc.FullName)..." -ForegroundColor Cyan
-        & $iscc.FullName "/DMyAppVersion=$Version" (Join-Path $Root "packaging\installer.iss")
+    if ($isccExe) {
+        Write-Host "==> Compiling Inno Setup installer via $isccExe..." -ForegroundColor Cyan
+        & $isccExe "/DMyAppVersion=$Version" (Join-Path $Root "packaging\installer.iss")
         if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
     } else {
         Write-Warning "Inno Setup (iscc.exe) not found; skipping installer compilation."

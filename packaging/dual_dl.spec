@@ -21,7 +21,7 @@ hiddenimports = [
     "winreg",
 ]
 
-for pkg in ("curl_cffi", "certifi"):
+for pkg in ("curl_cffi", "certifi", "cryptography"):
     try:
         pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
         datas.extend(pkg_datas)
