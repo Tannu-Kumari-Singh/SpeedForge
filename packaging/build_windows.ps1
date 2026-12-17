@@ -9,17 +9,23 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $Root
 
 Write-Host "==> Generating packaging\speedforge.ico..." -ForegroundColor Cyan
-python -c "from pathlib import Path; from dual_dl_core.tray import create_tray_icon_image; img = create_tray_icon_image(256); img.save(Path('packaging/speedforge.ico'), format='ICO', sizes=[(256,256),(128,128),(64,64),(32,32),(16,16)])"
+python -c "from pathlib import Path; from speedforge_desktop.tray import create_tray_icon_image; img = create_tray_icon_image(256); img.save(Path('packaging/speedforge.ico'), format='ICO', sizes=[(256,256),(128,128),(64,64),(32,32),(16,16)])"
 if ($LASTEXITCODE -ne 0) { throw "Failed to generate speedforge.ico" }
 
 Write-Host "==> Building SpeedForge PyInstaller bundle..." -ForegroundColor Cyan
 python -m PyInstaller --noconfirm --clean packaging\dual_dl.spec
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
 
+Write-Host "==> Building SpeedForge Companion PyInstaller bundle..." -ForegroundColor Cyan
+python -m PyInstaller --noconfirm --clean packaging\companion.spec
+if ($LASTEXITCODE -ne 0) { throw "Companion PyInstaller build failed" }
+
 $ExePath = Join-Path $Root "dist\SpeedForge\SpeedForge.exe"
 $GuiExePath = Join-Path $Root "dist\SpeedForge\SpeedForgeGUI.exe"
+$CompanionExePath = Join-Path $Root "dist\SpeedForgeCompanion\SpeedForgeCompanion.exe"
 if (-not (Test-Path $ExePath)) { throw "Expected executable missing: $ExePath" }
 if (-not (Test-Path $GuiExePath)) { throw "Expected GUI executable missing: $GuiExePath" }
+if (-not (Test-Path $CompanionExePath)) { throw "Expected Companion executable missing: $CompanionExePath" }
 
 Write-Host "==> Running executable smoke checks..." -ForegroundColor Cyan
 & $ExePath --version
@@ -28,11 +34,17 @@ if ($LASTEXITCODE -ne 0) { throw "--version check failed" }
 if ($LASTEXITCODE -ne 0) { throw "--help check failed" }
 & $ExePath --list-interfaces
 if ($LASTEXITCODE -ne 0) { throw "--list-interfaces check failed" }
+& $CompanionExePath --version
+if ($LASTEXITCODE -ne 0) { throw "Companion --version check failed" }
 
-Write-Host "==> Packaging Portable ZIP & Browser Extension ZIP..." -ForegroundColor Cyan
+Write-Host "==> Packaging Portable ZIPs & Browser Extension ZIP..." -ForegroundColor Cyan
 $PortableZip = Join-Path $Root "dist\SpeedForge-Portable-$Version-win64.zip"
 if (Test-Path $PortableZip) { Remove-Item $PortableZip -Force }
 Compress-Archive -Path (Join-Path $Root "dist\SpeedForge\*") -DestinationPath $PortableZip -CompressionLevel Optimal
+
+$CompanionZip = Join-Path $Root "dist\SpeedForgeCompanion-Portable-$Version-win64.zip"
+if (Test-Path $CompanionZip) { Remove-Item $CompanionZip -Force }
+Compress-Archive -Path (Join-Path $Root "dist\SpeedForgeCompanion\*") -DestinationPath $CompanionZip -CompressionLevel Optimal
 
 $ExtZip = Join-Path $Root "dist\SpeedForge-Extension-$Version.zip"
 if (Test-Path $ExtZip) { Remove-Item $ExtZip -Force }
@@ -48,9 +60,16 @@ if (-not $SkipInstaller) {
         if (Test-Path $defaultIscc) { $isccExe = $defaultIscc }
     }
     if ($isccExe) {
-        Write-Host "==> Compiling Inno Setup installer via $isccExe..." -ForegroundColor Cyan
+        Write-Host "==> Compiling Inno Setup installers via $isccExe..." -ForegroundColor Cyan
         & $isccExe "/DMyAppVersion=$Version" (Join-Path $Root "packaging\installer.iss")
-        if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
+        if ($LASTEXITCODE -ne 0) { throw "Inno Setup full installer compilation failed" }
+        & $isccExe "/DMyAppVersion=$Version" (Join-Path $Root "packaging\companion.iss")
+        if ($LASTEXITCODE -ne 0) { throw "Inno Setup companion installer compilation failed" }
+        $LatestCompExe = Join-Path $Root "dist\SpeedForgeCompanion-Setup-win64.exe"
+        $VerCompExe = Join-Path $Root "dist\SpeedForgeCompanion-Setup-$Version-win64.exe"
+        if (Test-Path $LatestCompExe) {
+            Copy-Item $LatestCompExe $VerCompExe -Force
+        }
     } else {
         Write-Warning "Inno Setup (iscc.exe) not found; skipping installer compilation."
     }

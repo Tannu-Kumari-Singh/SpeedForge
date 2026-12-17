@@ -286,6 +286,15 @@
       return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
     }
 
+    function escHtml(val) {
+      return String(val ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
     async function api(path, opts = {}) {
       const tok = getToken();
       const headers = { ...(opts.headers || {}), Authorization: `Bearer ${tok}` };
@@ -332,23 +341,25 @@
         const row = document.createElement("div");
         row.className = "job-row";
         const split = Object.entries(job.interfaces || {})
-          .map(([k, v]) => `${k}: ${fmtBytes(v.bytes)} (${fmtSpeed(v.bps)}, w=${v.workers || "-"})`)
+          .map(([k, v]) => `${escHtml(k)}: ${fmtBytes(v.bytes)} (${fmtSpeed(v.bps)}, w=${escHtml(v.workers || "-")})`)
           .join("  |  ");
+        const safePct = Math.max(0, Math.min(100, Number(job.progress_pct) || 0));
+        const safeStatus = escHtml(job.status);
 
         row.innerHTML = `
           <div class="job-head">
-            <div class="job-title">${job.filename || job.url}</div>
-            <span class="status-tag ${job.status}">${job.status}</span>
+            <div class="job-title">${escHtml(job.filename || job.url)}</div>
+            <span class="status-tag ${safeStatus}">${safeStatus}</span>
           </div>
-          <div class="progress-track"><div class="progress-fill" style="width:${job.progress_pct || 0}%"></div></div>
+          <div class="progress-track"><div class="progress-fill" style="width:${safePct}%"></div></div>
           <div class="job-foot">
-            <span>${fmtBytes(job.completed_bytes)} / ${job.total_size ? fmtBytes(job.total_size) : "?"} (${job.progress_pct || 0}%)</span>
+            <span>${fmtBytes(job.completed_bytes)} / ${job.total_size ? fmtBytes(job.total_size) : "?"} (${safePct}%)</span>
             <span>${job.status === "downloading" ? fmtSpeed(job.speed_bps) + " (" + ((job.speed_bps * 8) / 1e6).toFixed(0) + " Mbps)" : ""}</span>
             <div style="display:flex;gap:6px;" class="actions"></div>
           </div>
-          ${job.save_dir ? `<div class="ifaces-split">Save folder: ${job.save_dir}</div>` : ""}
+          ${job.save_dir ? `<div class="ifaces-split">Save folder: ${escHtml(job.save_dir)}</div>` : ""}
           ${split ? `<div class="ifaces-split">${split}</div>` : ""}
-          ${job.error ? `<div class="ifaces-split" style="color:#fca5a5;">${job.error}</div>` : ""}
+          ${job.error ? `<div class="ifaces-split" style="color:#fca5a5;">${escHtml(job.error)}</div>` : ""}
         `;
 
         const act = row.querySelector(".actions");

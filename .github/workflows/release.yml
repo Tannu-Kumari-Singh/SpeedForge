@@ -56,6 +56,10 @@ jobs:
             dist/SpeedForge-Setup-${{ steps.meta.outputs.version }}-win64.exe
             dist/SpeedForge-Setup-${{ steps.meta.outputs.version }}-win64.exe.sha256
             dist/SpeedForge-Portable-${{ steps.meta.outputs.version }}-win64.zip
+            dist/SpeedForgeCompanion-Setup-win64.exe
+            dist/SpeedForgeCompanion-Setup-win64.exe.sha256
+            dist/SpeedForgeCompanion-Setup-${{ steps.meta.outputs.version }}-win64.exe
+            dist/SpeedForgeCompanion-Portable-${{ steps.meta.outputs.version }}-win64.zip
             dist/SpeedForge-Extension-${{ steps.meta.outputs.version }}.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true

@@ -4,6 +4,7 @@ const DEFAULT_SETTINGS = {
   enabled: true,
   port: 9742,
   token: "",
+  companionMode: "full",
   minSizeMb: 2,
   excludedDomains: ["localhost", "127.0.0.1"],
   excludedExts: ["html", "htm", "crx", "xpi", "txt", "svg"]
@@ -15,22 +16,35 @@ async function getSettings() {
 }
 
 async function ensureDaemonViaNativeHost() {
-  if (!chrome.runtime?.sendNativeMessage) return null;
+  if (!chrome.runtime?.sendNativeMessage) {
+    return { ok: false, reason: "unsupported" };
+  }
   try {
     const res = await chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
       cmd: "ensure_daemon"
     });
     if (res && res.ok && res.token) {
-      await chrome.storage.local.set({
+      const creds = {
         port: Number(res.port) || 9742,
-        token: res.token
-      });
-      return { port: Number(res.port) || 9742, token: res.token };
+        token: res.token,
+        companionMode: res.mode || "full"
+      };
+      await chrome.storage.local.set(creds);
+      return { ok: true, credentials: creds };
     }
-  } catch {
-    // Native host not installed; fall back to manually configured daemon settings
+    return { ok: false, reason: "daemon_error", error: res?.error || "Failed to start daemon" };
+  } catch (err) {
+    const msg = String(err?.message || err || "").toLowerCase();
+    const notInstalled =
+      msg.includes("not found") ||
+      msg.includes("specified native messaging host") ||
+      msg.includes("exited");
+    return {
+      ok: false,
+      reason: notInstalled ? "not_installed" : "error",
+      error: msg
+    };
   }
-  return null;
 }
 
 function getExtensionFromUrl(urlStr, filename) {
@@ -80,8 +94,8 @@ async function collectCookiesHeader(urlStr) {
   }
 }
 
-function notifyUser(title, message) {
-  chrome.notifications.create({
+function notifyUser(title, message, idPrefix = "sf_info") {
+  chrome.notifications.create(`${idPrefix}_${Date.now()}`, {
     type: "basic",
     iconUrl: "icons/icon128.png",
     title,
@@ -103,6 +117,7 @@ async function sendToDaemon({ url, filename, referer, settings }) {
       cookies: cookieHeader || undefined,
       referer: referer || undefined,
       user_agent: navigator.userAgent,
+      source: "extension",
       auto_start: true
     })
   });
@@ -116,31 +131,44 @@ async function sendToDaemon({ url, filename, referer, settings }) {
 async function resolveReadySettings(allowAutoLaunch = true) {
   let settings = await getSettings();
   if (settings.token && (await isDaemonOnline(settings.port))) {
-    return settings;
+    return { settings, nativeResult: { ok: true } };
   }
   if (allowAutoLaunch) {
     const native = await ensureDaemonViaNativeHost();
-    if (native) {
-      settings = { ...settings, ...native };
+    if (native.ok && native.credentials) {
+      settings = { ...settings, ...native.credentials };
       if (await isDaemonOnline(settings.port)) {
-        return settings;
+        return { settings, nativeResult: native };
       }
     }
+    return { settings: null, nativeResult: native };
   }
-  return null;
+  return { settings: null, nativeResult: { ok: false, reason: "offline" } };
 }
 
-chrome.runtime.onInstalled.addListener(async () => {
-  chrome.contextMenus.create({
-    id: "dual_dl_send",
-    title: "Download with SpeedForge (Wi-Fi + 5G)",
-    contexts: ["link", "video", "audio"]
+chrome.runtime.onInstalled.addListener(async (details) => {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "dual_dl_send",
+      title: "Download with SpeedForge (Wi-Fi + 5G)",
+      contexts: ["link", "video", "audio"]
+    });
   });
-  await ensureDaemonViaNativeHost();
+
+  const res = await ensureDaemonViaNativeHost();
+  if (details.reason === "install" && !res.ok) {
+    chrome.tabs.create({ url: chrome.runtime.getURL("setup.html") });
+  }
 });
 
 chrome.runtime.onStartup.addListener(async () => {
   await ensureDaemonViaNativeHost();
+});
+
+chrome.notifications.onClicked.addListener((notificationId) => {
+  if (notificationId.startsWith("sf_setup")) {
+    chrome.tabs.create({ url: chrome.runtime.getURL("setup.html") });
+  }
 });
 
 chrome.contextMenus.onClicked.addListener(async (info) => {
@@ -148,14 +176,21 @@ chrome.contextMenus.onClicked.addListener(async (info) => {
   const targetUrl = info.linkUrl || info.srcUrl;
   if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) return;
 
-  const ready = await resolveReadySettings(true);
-  if (!ready) {
-    const settings = await getSettings();
-    if (!settings.token) {
-      notifyUser("SpeedForge Setup Required", "Install Native Host or paste server token in options.");
-      chrome.runtime.openOptionsPage();
+  const { settings, nativeResult } = await resolveReadySettings(true);
+  if (!settings) {
+    if (nativeResult.reason === "not_installed") {
+      chrome.tabs.create({ url: chrome.runtime.getURL("setup.html") });
+      notifyUser(
+        "SpeedForge Companion Needed",
+        "Install the Windows Companion in the opened setup tab to bond Wi-Fi + 5G.",
+        "sf_setup"
+      );
     } else {
-      notifyUser("SpeedForge Offline", "Start the local server: python dual_dl.py --server");
+      notifyUser(
+        "SpeedForge Offline",
+        "Click this notification to open the SpeedForge setup guide.",
+        "sf_setup"
+      );
     }
     return;
   }
@@ -165,7 +200,7 @@ chrome.contextMenus.onClicked.addListener(async (info) => {
       url: targetUrl,
       filename: "",
       referer: info.pageUrl || "",
-      settings: ready
+      settings
     });
     notifyUser("Queued in SpeedForge", res.job?.filename || targetUrl);
   } catch (err) {
@@ -179,7 +214,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
     const targetUrl = item.finalUrl || item.url;
     if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) return;
 
-    let settings = await getSettings();
+    const settings = await getSettings();
     if (!settings.enabled) return;
     if (isExcludedDomain(targetUrl, settings.excludedDomains)) return;
 
@@ -189,7 +224,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
     const minBytes = Math.max(0, Number(settings.minSizeMb || 0)) * 1024 * 1024;
     if (item.fileSize && item.fileSize > 0 && item.fileSize < minBytes) return;
 
-    const ready = await resolveReadySettings(true);
+    const { settings: ready } = await resolveReadySettings(true);
     if (!ready) return;
 
     await chrome.downloads.cancel(item.id);

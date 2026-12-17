@@ -1,17 +1,21 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parent
 
 datas = [
-    (str(ROOT / "dual_dl_core" / "web_ui" / "index.html"), "dual_dl_core/web_ui"),
+    (str(ROOT / "speedforge_bridge" / "web_ui" / "index.html"), "speedforge_bridge/web_ui"),
     (str(ROOT / "extension"), "extension"),
     (str(ROOT / "PRIVACY.md"), "."),
 ]
 binaries = []
 hiddenimports = [
-    "dual_dl_core",
+    *collect_submodules("speedforge_core"),
+    *collect_submodules("speedforge_bridge"),
+    *collect_submodules("speedforge_cli"),
+    *collect_submodules("speedforge_desktop"),
+    *collect_submodules("dual_dl_core"),
     "pystray._win32",
     "PIL._tkinter_finder",
     "httpx",

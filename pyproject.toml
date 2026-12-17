@@ -44,17 +44,17 @@ Repository = "https://github.com/nycure/SpeedForge"
 Issues = "https://github.com/nycure/SpeedForge/issues"
 
 [project.scripts]
-speedforge = "dual_dl_core.cli:main"
-dual-dl = "dual_dl_core.cli:main"
+speedforge = "speedforge_cli.main:main"
+dual-dl = "speedforge_cli.main:main"
 
 [project.gui-scripts]
-speedforge-gui = "dual_dl_core.cli:gui_main"
+speedforge-gui = "speedforge_cli.main:gui_main"
 
 [tool.setuptools.packages.find]
-include = ["dual_dl_core*"]
+include = ["speedforge_*", "dual_dl_core*"]
 
 [tool.setuptools.package-data]
-dual_dl_core = ["web_ui/*.html"]
+speedforge_bridge = ["web_ui/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

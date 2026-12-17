@@ -52,11 +52,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: NeedsAddPath(ExpandConstant('{app}')); Tasks: addtopath
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-native-host"; Flags: runhidden waituntilterminated; Tasks: nativehost
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-native-host --owner full"; Flags: runhidden waituntilterminated; Tasks: nativehost
 Filename: "{app}\{#MyAppGuiExeName}"; Description: "Launch SpeedForge Desktop App"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall-native-host"; Flags: runhidden waituntilterminated
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall-native-host --owner full"; Flags: runhidden waituntilterminated
 
 [Code]
 function NeedsAddPath(Param: string): boolean;

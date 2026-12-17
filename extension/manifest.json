@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "SpeedForge — Wi-Fi + 5G Download Combiner",
-  "version": "1.0.0",
-  "description": "Intercept browser downloads with cookies and route them to your local SpeedForge (DualDL) multi-interface engine.",
+  "version": "1.1.0",
+  "description": "Combine Wi-Fi and 5G USB tethering speeds natively in your browser using the lightweight SpeedForge Companion helper.",
   "permissions": [
     "downloads",
     "cookies",

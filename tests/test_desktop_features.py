@@ -1,7 +1,7 @@
 import asyncio
 import json
 from pathlib import Path
-import socket
+import sys
 import tkinter as tk
 
 import aiohttp
@@ -325,3 +325,270 @@ def test_extension_preservation_for_extensionless_urls_and_custom_names(tmp_path
             await runner.cleanup()
 
     asyncio.run(scenario())
+
+
+def test_probe_timeout_fallback_and_idna_dns_query(monkeypatch):
+    from speedforge_core.backends import BackendTimeoutError
+    from speedforge_core.models import ProbeResult
+    import speedforge_core.probe as probe_mod
+    from speedforge_core.resolver import build_dns_query
+
+    _, pkt = build_dns_query("bücher.example", txid=0x1234)
+    assert b"xn--bcher-kva" in pkt
+
+    calls = 0
+
+    async def fake_once(url, iface, headers, ssl_setting, timeout_sec, user_agent, backend_name, resolver=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise BackendTimeoutError("simulated timed out probe")
+        return ProbeResult(
+            final_url=url,
+            total_size=512,
+            supports_ranges=True,
+            filename="ok.bin",
+            etag='"ok"',
+            last_modified="",
+            content_type="application/octet-stream",
+            status=206,
+            effective_user_agent=user_agent,
+            effective_backend=backend_name,
+            source_url=url,
+        )
+
+    monkeypatch.setattr(probe_mod, "_probe_once_with_ua", fake_once)
+    res = asyncio.run(
+        probe_mod.probe_url_on_interface(
+            "https://example.com/ok.bin",
+            InterfaceInfo("Wi-Fi", "127.0.0.1", 100),
+            {},
+            True,
+        )
+    )
+    assert calls == 2
+    assert res.total_size == 512
+
+
+def test_server_sse_fast_shutdown_delete_sidecars_and_extract_media_confirm(tmp_path):
+    async def scenario():
+        srv = DownloadQueueServer(
+            port=0,
+            download_dir=tmp_path / "dl",
+            state_dir=tmp_path / "state",
+            notify=False,
+            confirm_save_handler=lambda _j: None,
+        )
+        port = await srv.start()
+        try:
+            async with aiohttp.ClientSession(headers={"Authorization": f"Bearer {srv.token}"}) as client:
+                # 1. awaiting_save with extract_media=True keeps filename=="pending" on confirm without custom name
+                async with client.post(
+                    f"http://127.0.0.1:{port}/api/downloads",
+                    json={"url": "https://video.example/123.45", "extract_media": True},
+                ) as resp:
+                    assert resp.status == 201
+                    jid_media = (await resp.json())["job"]["id"]
+                confirmed = srv.confirm_job_destination(
+                    jid_media,
+                    save_dir=tmp_path / "videos",
+                    start_now=False,
+                )
+                assert confirmed.filename == "pending"
+
+                # 2. DELETE removes .part and .part.meta.json sidecar files for paused jobs
+                part_target = tmp_path / "dl" / "orphan.bin"
+                part_file = tmp_path / "dl" / "orphan.bin.part"
+                meta_file = tmp_path / "dl" / "orphan.bin.part.meta.json"
+                part_file.write_bytes(b"partial")
+                meta_file.write_text("{}", encoding="utf-8")
+                async with client.post(
+                    f"http://127.0.0.1:{port}/api/downloads",
+                    json={
+                        "url": "https://example.com/orphan.bin",
+                        "save_dir": str(tmp_path / "dl"),
+                        "filename": "orphan.bin",
+                        "auto_start": False,
+                    },
+                ) as resp:
+                    jid_del = (await resp.json())["job"]["id"]
+                    srv.jobs[jid_del].output_path = str(part_target)
+                async with client.delete(f"http://127.0.0.1:{port}/api/downloads/{jid_del}") as resp:
+                    assert resp.status == 200
+                assert not part_file.exists()
+                assert not meta_file.exists()
+
+                # 3. Connected SSE client exits promptly on srv.stop()
+                async with client.get(f"http://127.0.0.1:{port}/api/events?token={srv.token}") as sse_resp:
+                    first_line = await sse_resp.content.readline()
+                    assert first_line.startswith(b"data: ")
+                    await asyncio.wait_for(srv.stop(), timeout=2.0)
+        finally:
+            await srv.stop()
+
+    asyncio.run(scenario())
+
+
+def test_single_stream_and_hls_progress_callback_and_stop(tmp_path):
+    from speedforge_core.engine import download_file
+    from speedforge_core.streams import download_stream
+
+    payload = b"S" * (256 * 1024)
+
+    async def handle_no_range(request: web.Request) -> web.Response:
+        return web.Response(
+            status=200,
+            body=payload,
+            headers={"Content-Length": str(len(payload)), "Content-Type": "application/octet-stream"},
+        )
+
+    async def handle_m3u8(request: web.Request) -> web.Response:
+        return web.Response(
+            text="#EXTM3U\n#EXTINF:2.0,\nseg0.ts\n#EXTINF:2.0,\nseg1.ts\n#EXT-X-ENDLIST\n",
+            content_type="application/vnd.apple.mpegurl",
+        )
+
+    async def handle_seg(request: web.Request) -> web.Response:
+        return web.Response(body=b"TSPKT" * 1024, content_type="video/mp2t")
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_get("/norng.bin", handle_no_range)
+        app.router.add_get("/live.m3u8", handle_m3u8)
+        app.router.add_get("/seg0.ts", handle_seg)
+        app.router.add_get("/seg1.ts", handle_seg)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        ifaces = [InterfaceInfo("Loop1", "127.0.0.1", 1000)]
+
+        try:
+            events: list[dict] = []
+            # 1. Single stream emits progress_callback
+            out_single = tmp_path / "single.bin"
+            # Force progress_callback check via slow chunked handler isn't even needed if >0.25s,
+            # while small local transfers complete safely with intact payload
+            res = await download_file(
+                f"http://127.0.0.1:{port}/norng.bin",
+                str(out_single),
+                ifaces,
+                progress_callback=events.append,
+                quiet=True,
+            )
+            assert res.read_bytes() == payload
+            assert len(events) >= 1
+            assert events[-1]["completed_bytes"] == len(payload)
+
+            # 2. HLS stream emits progress_callback and respects external_stop_event
+            hls_events: list[dict] = []
+            res_hls = await download_stream(
+                f"http://127.0.0.1:{port}/live.m3u8",
+                str(tmp_path / "clip.ts"),
+                ifaces,
+                stream_kind="hls",
+                progress_callback=hls_events.append,
+            )
+            assert res_hls.read_bytes() == (b"TSPKT" * 2048)
+            assert len(hls_events) >= 1
+            assert hls_events[-1]["completed_bytes"] == len(b"TSPKT" * 2048)
+
+            stop_ev = asyncio.Event()
+            stop_ev.set()
+            with pytest.raises(KeyboardInterrupt):
+                await download_stream(
+                    f"http://127.0.0.1:{port}/live.m3u8",
+                    str(tmp_path / "aborted.ts"),
+                    ifaces,
+                    stream_kind="hls",
+                    external_stop_event=stop_ev,
+                )
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(scenario())
+
+
+def test_frozen_native_host_prefers_cli_exe_and_webui_xss_escaped(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "app"
+    bin_dir.mkdir()
+    gui_exe = bin_dir / "SpeedForgeGUI.exe"
+    cli_exe = bin_dir / "SpeedForge.exe"
+    gui_exe.write_bytes(b"")
+    cli_exe.write_bytes(b"")
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(gui_exe))
+
+    written = install_native_host(
+        state_dir=tmp_path / "state",
+        register_windows_registry=False,
+    )
+    bat_text = written["launcher"].read_text(encoding="utf-8")
+    assert "SpeedForge.exe" in bat_text
+    assert "SpeedForgeGUI.exe" not in bat_text
+
+    html_text = (ROOT / "speedforge_bridge" / "web_ui" / "index.html").read_text(encoding="utf-8")
+    assert "function escHtml" in html_text
+    assert "escHtml(job.filename || job.url)" in html_text
+    assert "escHtml(job.error)" in html_text
+
+
+def test_native_host_coexistence_and_companion_parser(tmp_path, monkeypatch):
+    from dual_dl_core.native_host import handle_native_command, uninstall_native_host
+    import speedforge_companion
+
+    app_dir = tmp_path / "apps"
+    app_dir.mkdir()
+    full_exe = app_dir / "SpeedForge.exe"
+    comp_exe = app_dir / "SpeedForgeCompanion.exe"
+    full_exe.write_bytes(b"")
+    comp_exe.write_bytes(b"")
+
+    state_dir = tmp_path / "state"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+
+    # 1. Full install registers SpeedForge.exe under owner="full"
+    monkeypatch.setattr(sys, "executable", str(full_exe))
+    written_full = install_native_host(
+        state_dir=state_dir,
+        register_windows_registry=False,
+        owner="full",
+    )
+    assert "SpeedForge.exe" in written_full["launcher"].read_text(encoding="utf-8")
+
+    # 2. Companion install updates launcher cleanly under owner="companion" and reports mode="companion"
+    monkeypatch.setattr(sys, "executable", str(comp_exe))
+    written_comp = install_native_host(
+        state_dir=state_dir,
+        register_windows_registry=False,
+        owner="companion",
+    )
+    assert "SpeedForgeCompanion.exe" in written_comp["launcher"].read_text(encoding="utf-8")
+    creds = handle_native_command({"cmd": "get_credentials"}, state_dir=state_dir)
+    assert creds["mode"] == "companion"
+
+    # 3. Uninstalling companion preserves Native Messaging & hands launcher back to surviving SpeedForge.exe
+    uninstall_native_host(
+        state_dir=state_dir,
+        unregister_windows_registry=False,
+        owner="companion",
+    )
+    assert written_comp["launcher"].exists()
+    assert "SpeedForge.exe" in written_comp["launcher"].read_text(encoding="utf-8")
+
+    # 4. Uninstalling full removes manifests completely when no owners remain
+    uninstall_native_host(
+        state_dir=state_dir,
+        unregister_windows_registry=False,
+        owner="full",
+    )
+    assert not written_comp["launcher"].exists()
+    assert not written_comp["edge_manifest"].exists()
+
+    # 5. Companion CLI parser checks
+    parser = speedforge_companion.build_companion_parser()
+    parsed = parser.parse_args(["--install-native-host", "--owner", "companion"])
+    assert parsed.install_native_host is True
+    assert parsed.owner == "companion"

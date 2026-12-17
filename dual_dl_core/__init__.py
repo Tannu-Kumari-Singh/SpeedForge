@@ -1,5 +1,22 @@
-from .backends import create_backend_session, is_backend_available
-from .cli import (
+from speedforge_bridge.native_host import (
+    DEFAULT_EDGE_EXTENSION_ID,
+    NATIVE_HOST_NAME,
+    build_native_host_manifests,
+    handle_native_command,
+    install_native_host,
+    read_native_message,
+    read_server_state,
+    run_native_host_loop,
+    uninstall_native_host,
+    write_native_message,
+)
+from speedforge_bridge.server import (
+    DEFAULT_SERVER_PORT,
+    DownloadJob,
+    DownloadQueueServer,
+    run_queue_server,
+)
+from speedforge_cli.main import (
     build_parser,
     gui_main,
     main,
@@ -8,20 +25,17 @@ from .cli import (
     try_focus_running_instance,
     validate_url,
 )
-from .desktop_ui import (
-    SpeedForgeDesktopApp,
-    apply_dark_titlebar,
-    derive_default_filename,
-    enable_windows_dpi_awareness,
-)
-from .engine import console, download_file, download_single_stream
-from .extractors import (
+from speedforge_cli.reporter import console
+from speedforge_core.backends import create_backend_session, is_backend_available
+from speedforge_core.batch import BatchEntry, parse_batch_file, run_batch_downloads
+from speedforge_core.engine import download_file, download_single_stream
+from speedforge_core.extractors import (
     ExtractedMedia,
     is_ytdlp_available,
     resolve_media_url,
     resolve_media_url_sync,
 )
-from .interfaces import (
+from speedforge_core.interfaces import (
     all_local_ips,
     detect_interfaces,
     get_windows_adapter_maps,
@@ -30,13 +44,7 @@ from .interfaces import (
     make_connector,
     resolve_requested_interfaces,
 )
-from .resolver import (
-    InterfaceAwareResolver,
-    build_dns_query,
-    parse_dns_response,
-    query_dns_over_interface,
-)
-from .models import (
+from speedforge_core.models import (
     APP_NAME,
     APP_VERSION,
     DEFAULT_USER_AGENT,
@@ -49,53 +57,21 @@ from .models import (
     MirrorTarget,
     ProbeResult,
 )
-from .native_host import (
-    DEFAULT_EDGE_EXTENSION_ID,
-    NATIVE_HOST_NAME,
-    build_native_host_manifests,
-    handle_native_command,
-    install_native_host,
-    read_native_message,
-    read_server_state,
-    run_native_host_loop,
-    uninstall_native_host,
-    write_native_message,
-)
-from .post_actions import execute_power_action, run_post_actions, safe_extract_archive
-from .probe import (
+from speedforge_core.post_actions import execute_power_action, run_post_actions, safe_extract_archive
+from speedforge_core.probe import (
     parse_content_range,
     parse_retry_after,
     preflight_probe_all,
     preflight_probe_mirrors,
     probe_url_on_interface,
 )
-from .queue_daemon import (
-    DEFAULT_SERVER_PORT,
-    BatchEntry,
-    DownloadJob,
-    DownloadQueueServer,
-    parse_batch_file,
-    run_batch_downloads,
-    run_queue_server,
+from speedforge_core.resolver import (
+    InterfaceAwareResolver,
+    build_dns_query,
+    parse_dns_response,
+    query_dns_over_interface,
 )
-from .settings import (
-    AppSettings,
-    browse_folder_dialog,
-    load_settings,
-    pick_category_subfolder,
-    record_recent_folder,
-    save_settings,
-    validate_save_dir,
-)
-from .streams import (
-    SegmentSpec,
-    download_stream,
-    is_stream_manifest,
-    parse_dash_mpd,
-    parse_hls_master,
-    parse_hls_media_playlist,
-)
-from .scheduler import (
+from speedforge_core.scheduler import (
     BDPScaler,
     ChunkTask,
     DownloadCoordinator,
@@ -103,7 +79,15 @@ from .scheduler import (
     build_initial_chunks,
     choose_chunk_bytes,
 )
-from .storage import (
+from speedforge_core.settings import (
+    AppSettings,
+    load_settings,
+    pick_category_subfolder,
+    record_recent_folder,
+    save_settings,
+    validate_save_dir,
+)
+from speedforge_core.storage import (
     DiskWriter,
     RangeTracker,
     compute_sha256,
@@ -118,9 +102,16 @@ from .storage import (
     save_meta_atomic,
     validate_resume,
 )
-from .torrents import download_torrent, is_libtorrent_available, is_torrent_target
-from .tray import SpeedForgeTrayApp, create_tray_icon_image, is_downloadable_clipboard_url
-from .updater import (
+from speedforge_core.streams import (
+    SegmentSpec,
+    download_stream,
+    is_stream_manifest,
+    parse_dash_mpd,
+    parse_hls_master,
+    parse_hls_media_playlist,
+)
+from speedforge_core.torrents import download_torrent, is_libtorrent_available, is_torrent_target
+from speedforge_core.updater import (
     UpdateInfo,
     check_for_updates,
     check_for_updates_sync,
@@ -129,6 +120,18 @@ from .updater import (
     parse_release_payload,
     parse_semver,
     verify_update_sha256,
+)
+from speedforge_desktop.app import SpeedForgeDesktopApp
+from speedforge_desktop.dialogs import (
+    apply_dark_titlebar,
+    browse_folder_dialog,
+    derive_default_filename,
+    enable_windows_dpi_awareness,
+)
+from speedforge_desktop.tray import (
+    SpeedForgeTrayApp,
+    create_tray_icon_image,
+    is_downloadable_clipboard_url,
 )
 
 __all__ = [
@@ -198,8 +201,8 @@ __all__ = [
     "is_libtorrent_available",
     "is_newer_version",
     "is_stream_manifest",
-    "is_ytdlp_available",
     "is_torrent_target",
+    "is_ytdlp_available",
     "load_meta",
     "load_settings",
     "main",
