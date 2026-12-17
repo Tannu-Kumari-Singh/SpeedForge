@@ -419,6 +419,10 @@ def test_updater_semver_and_release_payload_and_sha256(tmp_path):
                 "name": "SpeedForge-Setup-1.1.0-win64.exe",
                 "browser_download_url": "https://example.com/setup.exe",
             },
+            {
+                "name": "SpeedForgeCompanion-Setup-win64.exe",
+                "browser_download_url": "https://example.com/companion-setup.exe",
+            },
         ],
     }
     info = parse_release_payload(payload, current_version="1.0.0")

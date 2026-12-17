@@ -53,6 +53,7 @@ def parse_release_payload(payload: dict, current_version: str = APP_VERSION) -> 
     asset_url: str | None = None
     asset_name: str | None = None
     sha_asset_url: str | None = None
+    found_primary_setup = False
     for asset in payload.get("assets") or []:
         if not isinstance(asset, dict):
             continue
@@ -62,8 +63,13 @@ def parse_release_payload(payload: dict, current_version: str = APP_VERSION) -> 
         if low.endswith(".sha256") and dl_url:
             sha_asset_url = dl_url
         elif low.endswith((".exe", ".msi", ".zip")) and "setup" in low and dl_url:
-            asset_url = dl_url
-            asset_name = name
+            if "companion" not in low:
+                asset_url = dl_url
+                asset_name = name
+                found_primary_setup = True
+            elif not found_primary_setup and asset_url is None:
+                asset_url = dl_url
+                asset_name = name
         elif asset_url is None and low.endswith(".exe") and dl_url:
             asset_url = dl_url
             asset_name = name
