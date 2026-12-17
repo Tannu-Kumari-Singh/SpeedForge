@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import os
 from pathlib import Path
 import sys
+import urllib.error
 from urllib.parse import urlparse
+import urllib.request
 
 from rich.table import Table
 
@@ -12,7 +16,14 @@ from .engine import console, download_file
 from .extractors import resolve_media_url
 from .interfaces import detect_interfaces, resolve_requested_interfaces
 from .models import APP_NAME, APP_VERSION, DownloadError
-from .native_host import install_native_host, run_native_host_loop, uninstall_native_host
+from .native_host import (
+    DEFAULT_STATE_DIR,
+    install_native_host,
+    load_or_create_server_token,
+    read_server_state,
+    run_native_host_loop,
+    uninstall_native_host,
+)
 from .post_actions import run_post_actions
 from .queue_daemon import (
     DEFAULT_SERVER_PORT,
@@ -350,13 +361,57 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _ensure_stdio_handles() -> None:
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+
+def try_focus_running_instance(
+    *,
+    port: int = DEFAULT_SERVER_PORT,
+    state_dir: Path = DEFAULT_STATE_DIR,
+) -> bool:
+    """Signal an already-running SpeedForge daemon/GUI to bring its window to foreground."""
+    state = read_server_state(state_dir) or {}
+    target_port = int(state.get("port") or port)
+    token = load_or_create_server_token(state_dir)
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{target_port}/api/show-window",
+        data=b"{}",
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=0.8) as resp:
+            return resp.status == 200
+    except (OSError, urllib.error.URLError, ValueError):
+        return False
+
+
+def gui_main() -> int:
+    """Entry point for SpeedForgeGUI.exe (noconsole GUI launcher)."""
+    _ensure_stdio_handles()
+    if len(sys.argv) <= 1:
+        sys.argv = [sys.argv[0], "--tray"]
+    return main()
+
+
 def main() -> int:
     # Chrome/Edge pass extension origin and --parent-window=... to native messaging hosts
     if "--native-host" in sys.argv[1:]:
         return run_native_host_loop()
 
     parser = build_parser()
-    args = parser.parse_args()
+    if len(sys.argv) <= 1:
+        args = parser.parse_args(["--tray"])
+    else:
+        args = parser.parse_args()
 
     if args.native_host:
         return run_native_host_loop()
@@ -396,6 +451,9 @@ def main() -> int:
         return 0
 
     if args.tray:
+        _ensure_stdio_handles()
+        if try_focus_running_instance(port=args.port):
+            return 0
         dl_dir = Path(args.download_dir) if args.download_dir else None
         app = SpeedForgeTrayApp(
             port=args.port,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass, field
 import hmac
@@ -8,10 +9,11 @@ import json
 import os
 from pathlib import Path
 import secrets
+import subprocess
 import sys
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 import uuid
 
 from aiohttp import web
@@ -22,7 +24,16 @@ from .extractors import resolve_media_url
 from .interfaces import detect_interfaces
 from .models import APP_VERSION, DownloadError, InterfaceInfo
 from .post_actions import run_post_actions
-from .storage import safe_unlink, sanitize_filename, save_meta_atomic
+from .settings import (
+    AppSettings,
+    browse_folder_dialog,
+    load_settings,
+    pick_category_subfolder,
+    record_recent_folder,
+    save_settings,
+    validate_save_dir,
+)
+from .storage import has_file_extension, safe_unlink, sanitize_filename, save_meta_atomic
 from .streams import download_stream, is_stream_manifest
 from .torrents import download_torrent, is_torrent_target
 from .updater import check_for_updates
@@ -186,7 +197,7 @@ class DownloadJob:
     url: str
     filename: str
     output_path: str
-    status: str = "queued"  # queued | downloading | paused | completed | failed | cancelled
+    status: str = "queued"  # awaiting_save | queued | downloading | paused | completed | failed | cancelled
     total_size: int | None = None
     completed_bytes: int = 0
     speed_bps: float = 0.0
@@ -199,6 +210,8 @@ class DownloadJob:
     extract: bool = False
     extract_media: bool = False
     stream_quality: str = "best"
+    save_dir: str | None = None
+    source: str = "api"
     stop_event: asyncio.Event | None = field(default=None, repr=False)
     task: asyncio.Task | None = field(default=None, repr=False)
     cancel_requested: bool = field(default=False, repr=False)
@@ -214,6 +227,8 @@ class DownloadJob:
             "url": self.url,
             "filename": self.filename,
             "output_path": self.output_path,
+            "save_dir": self.save_dir or (str(Path(self.output_path).parent) if self.output_path else ""),
+            "source": self.source,
             "status": self.status,
             "total_size": self.total_size,
             "completed_bytes": self.completed_bytes,
@@ -233,7 +248,7 @@ class DownloadJob:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "DownloadJob":
         status = str(raw.get("status") or "paused")
-        if status == "downloading":
+        if status in ("downloading", "awaiting_save"):
             status = "paused"
         return cls(
             id=str(raw["id"]),
@@ -253,6 +268,8 @@ class DownloadJob:
             extract=bool(raw.get("extract") or False),
             extract_media=bool(raw.get("extract_media") or False),
             stream_quality=str(raw.get("stream_quality") or "best"),
+            save_dir=str(raw["save_dir"]) if raw.get("save_dir") else None,
+            source=str(raw.get("source") or "api"),
         )
 
 
@@ -283,13 +300,29 @@ class DownloadQueueServer:
         notify: bool = True,
         candidates_override: list[InterfaceInfo] | None = None,
         manual_ips: bool = False,
+        confirm_save_handler: Callable[[DownloadJob], None] | None = None,
+        show_window_handler: Callable[[], None] | None = None,
+        browse_handler: Callable[[str | None], str | None] | None = None,
     ) -> None:
         self.host = host
         self.port = port
-        self.download_dir = (download_dir or (Path.home() / "Downloads")).resolve()
-        self.download_dir.mkdir(parents=True, exist_ok=True)
         self.state_dir = (state_dir or (Path.home() / ".dual_dl")).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.settings: AppSettings = load_settings(
+            self.state_dir,
+            fallback_download_dir=download_dir,
+        )
+        if download_dir is not None:
+            self.download_dir = validate_save_dir(download_dir)
+            self.settings.default_download_dir = str(self.download_dir)
+        else:
+            try:
+                self.download_dir = validate_save_dir(self.settings.default_download_dir)
+            except DownloadError:
+                self.download_dir = (Path.home() / "Downloads").resolve()
+                self.download_dir.mkdir(parents=True, exist_ok=True)
+                self.settings.default_download_dir = str(self.download_dir)
+
         self.queue_path = self.state_dir / "queue.json"
         self.token = load_or_create_server_token(self.state_dir)
         self.max_jobs = max(1, max_jobs)
@@ -300,12 +333,42 @@ class DownloadQueueServer:
         self.notify = notify
         self.candidates_override = candidates_override
         self.manual_ips = manual_ips
+        self.confirm_save_handler = confirm_save_handler
+        self.show_window_handler = show_window_handler
+        self.browse_handler = browse_handler
 
         self.jobs: dict[str, DownloadJob] = {}
         self._load_queue()
         self._runner: web.AppRunner | None = None
         self._sse_clients: set[asyncio.Queue] = set()
         self.app = self._build_app()
+
+    def update_settings(
+        self,
+        *,
+        default_download_dir: str | None = None,
+        ask_where_to_save: bool | None = None,
+        minimize_to_tray_on_close: bool | None = None,
+        auto_category_folders: bool | None = None,
+        recent_folder: str | None = None,
+    ) -> AppSettings:
+        if default_download_dir is not None:
+            validated = validate_save_dir(default_download_dir)
+            self.download_dir = validated
+            self.settings.default_download_dir = str(validated)
+            record_recent_folder(self.settings, validated)
+        if recent_folder is not None:
+            validated = validate_save_dir(recent_folder)
+            record_recent_folder(self.settings, validated)
+        if ask_where_to_save is not None:
+            self.settings.ask_where_to_save = bool(ask_where_to_save)
+        if minimize_to_tray_on_close is not None:
+            self.settings.minimize_to_tray_on_close = bool(minimize_to_tray_on_close)
+        if auto_category_folders is not None:
+            self.settings.auto_category_folders = bool(auto_category_folders)
+        save_settings(self.settings, self.state_dir)
+        self._broadcast_snapshot()
+        return self.settings
 
     def _load_queue(self) -> None:
         if not self.queue_path.exists():
@@ -333,23 +396,45 @@ class DownloadQueueServer:
             with contextlib.suppress(asyncio.QueueFull):
                 q.put_nowait(data)
 
-    def _safe_target_path(self, raw_filename: str | None, url: str) -> tuple[str, str]:
+    def _safe_target_path(
+        self,
+        raw_filename: str | None,
+        url: str,
+        *,
+        save_dir: str | Path | None = None,
+    ) -> tuple[str, str]:
+        base_dir = validate_save_dir(save_dir) if save_dir else self.download_dir
+        parsed = urlparse(url)
+        url_leaf = unquote(parsed.path.rstrip("/").split("/")[-1]) if parsed.path else ""
+        if not url_leaf or not has_file_extension(url_leaf):
+            qs = parse_qs(parsed.query)
+            for key in ("filename", "file", "name", "download"):
+                cand = (qs.get(key) or [""])[0].strip()
+                if cand:
+                    url_leaf = cand.replace("\\", "/").split("/")[-1]
+                    break
+        url_ext = Path(sanitize_filename(url_leaf)).suffix if url_leaf else ""
+
         if raw_filename:
             leaf = raw_filename.replace("\\", "/").split("/")[-1]
             name = sanitize_filename(leaf)
-            out_path = (self.download_dir / name).resolve()
-            if out_path.parent != self.download_dir:
-                out_path = self.download_dir / "downloaded_file"
+            if not has_file_extension(name) and url_ext and has_file_extension("x" + url_ext):
+                name = sanitize_filename(name + url_ext)
+            target_dir = base_dir if save_dir else pick_category_subfolder(base_dir, name, self.settings)
+            out_path = (target_dir / name).resolve()
+            if out_path.parent != target_dir:
+                out_path = target_dir / "downloaded_file"
             return name, str(out_path)
         if url.strip().lower().startswith("magnet:?"):
-            dn = parse_qs(urlparse(url).query).get("dn", [""])[0]
+            dn = parse_qs(parsed.query).get("dn", [""])[0]
             name = sanitize_filename(dn) if dn else "torrent_download"
-            return name, str((self.download_dir / name).resolve())
-        url_leaf = urlparse(url).path.rstrip("/").split("/")[-1]
-        if url_leaf:
+            return name, str((base_dir / name).resolve())
+        if url_leaf and has_file_extension(url_leaf):
             name = sanitize_filename(url_leaf)
-            return name, str((self.download_dir / name).resolve())
-        return "", str(self.download_dir) + "\\"
+            target_dir = base_dir if save_dir else pick_category_subfolder(base_dir, name, self.settings)
+            return name, str((target_dir / name).resolve())
+        # Leave filename unresolved (directory path ending with '\') so probe resolves Content-Disposition/Content-Type
+        return "", str(base_dir).rstrip("\\/") + "\\"
 
     def _get_candidates(self) -> list[InterfaceInfo]:
         if self.candidates_override is not None:
@@ -404,12 +489,18 @@ class DownloadQueueServer:
         app.router.add_get("/api/interfaces", self._handle_interfaces)
         app.router.add_get("/api/downloads", self._handle_list_downloads)
         app.router.add_post("/api/downloads", self._handle_add_download)
+        app.router.add_post("/api/downloads/{id}/confirm", self._handle_confirm)
         app.router.add_post("/api/downloads/{id}/pause", self._handle_pause)
         app.router.add_post("/api/downloads/{id}/resume", self._handle_resume)
         app.router.add_post("/api/downloads/{id}/cancel", self._handle_cancel)
+        app.router.add_post("/api/downloads/{id}/open-folder", self._handle_open_folder)
         app.router.add_delete("/api/downloads/{id}", self._handle_delete)
         app.router.add_get("/api/events", self._handle_events)
         app.router.add_get("/api/updates", self._handle_updates)
+        app.router.add_get("/api/settings", self._handle_get_settings)
+        app.router.add_post("/api/settings", self._handle_update_settings)
+        app.router.add_post("/api/browse-folder", self._handle_browse_folder)
+        app.router.add_post("/api/show-window", self._handle_show_window)
         return app
 
     async def _handle_dashboard(self, request: web.Request) -> web.Response:
@@ -497,11 +588,33 @@ class DownloadQueueServer:
             if isinstance(m, str) and urlparse(m.strip()).scheme.lower() in ("http", "https")
         ]
         extract_media = bool(body.get("extract_media", False))
+        raw_save_dir = body.get("save_dir")
+        resolved_save_dir: str | None = None
+        if raw_save_dir is not None and str(raw_save_dir).strip():
+            try:
+                validated_dir = validate_save_dir(str(raw_save_dir))
+                resolved_save_dir = str(validated_dir)
+                self.update_settings(recent_folder=resolved_save_dir)
+            except DownloadError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+
+        target_base = resolved_save_dir or str(self.download_dir)
         if extract_media and not body.get("filename"):
-            filename, out_path = "pending", str(self.download_dir) + "\\"
+            filename, out_path = "pending", target_base.rstrip("\\/") + "\\"
         else:
-            filename, out_path = self._safe_target_path(body.get("filename"), raw_url)
-        auto_start = body.get("auto_start", True)
+            filename, out_path = self._safe_target_path(
+                body.get("filename"), raw_url, save_dir=resolved_save_dir
+            )
+
+        auto_start = bool(body.get("auto_start", True))
+        skip_prompt = bool(body.get("skip_prompt", False))
+        ask_user = (
+            auto_start
+            and resolved_save_dir is None
+            and not skip_prompt
+            and self.confirm_save_handler is not None
+            and self.settings.ask_where_to_save
+        )
         workers = body.get("workers")
         if workers is not None:
             try:
@@ -514,7 +627,9 @@ class DownloadQueueServer:
             url=raw_url,
             filename=filename or "pending",
             output_path=out_path,
-            status="queued" if auto_start else "paused",
+            save_dir=resolved_save_dir or str(self.download_dir),
+            source=str(body.get("source") or ("extension" if headers else "api")),
+            status="awaiting_save" if ask_user else ("queued" if auto_start else "paused"),
             headers=headers,
             mirrors=mirrors,
             workers=workers,
@@ -525,9 +640,131 @@ class DownloadQueueServer:
         self.jobs[job.id] = job
         self._save_queue()
         self._broadcast_snapshot()
-        if auto_start:
+        if ask_user and self.confirm_save_handler is not None:
+            self.confirm_save_handler(job)
+        elif auto_start:
             self._schedule_pending()
         return web.json_response({"job": job.to_dict()}, status=201)
+
+    def confirm_job_destination(
+        self,
+        job_id: str,
+        *,
+        save_dir: str | Path | None = None,
+        filename: str | None = None,
+        start_now: bool = True,
+        remember_default: bool = False,
+        ask_where_to_save: bool | None = None,
+    ) -> DownloadJob:
+        job = self.jobs.get(job_id)
+        if not job:
+            raise DownloadError("Job not found")
+
+        chosen_dir = validate_save_dir(save_dir or job.save_dir or self.download_dir)
+        new_name, new_out = self._safe_target_path(
+            filename if filename else (job.filename if job.filename != "pending" else None),
+            job.url,
+            save_dir=chosen_dir,
+        )
+        job.save_dir = str(chosen_dir)
+        job.filename = new_name or job.filename
+        job.output_path = new_out
+        if job.status in ("awaiting_save", "paused", "failed"):
+            job.status = "queued" if start_now else "paused"
+            job.error = None
+            job.cancel_requested = False
+
+        self.update_settings(
+            default_download_dir=str(chosen_dir) if remember_default else None,
+            recent_folder=str(chosen_dir),
+            ask_where_to_save=ask_where_to_save,
+        )
+        self._save_queue()
+        self._broadcast_snapshot()
+        if start_now:
+            self._schedule_pending()
+        return job
+
+    async def _handle_confirm(self, request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "Invalid JSON object"}, status=400)
+        try:
+            job = self.confirm_job_destination(
+                request.match_info["id"],
+                save_dir=body.get("save_dir"),
+                filename=body.get("filename"),
+                start_now=bool(body.get("start_now", True)),
+                remember_default=bool(body.get("remember_default", False)),
+                ask_where_to_save=body.get("ask_where_to_save"),
+            )
+            return web.json_response({"job": job.to_dict()})
+        except DownloadError as exc:
+            status = 404 if str(exc) == "Job not found" else 400
+            return web.json_response({"error": str(exc)}, status=status)
+
+    async def _handle_open_folder(self, request: web.Request) -> web.Response:
+        job = self.jobs.get(request.match_info["id"])
+        if not job:
+            return web.json_response({"error": "Job not found"}, status=404)
+        target = Path(job.output_path) if job.output_path else self.download_dir
+        try:
+            if sys.platform == "win32":
+                if target.exists() and target.is_file():
+                    subprocess.Popen(["explorer.exe", f"/select,{target}"])
+                else:
+                    folder = target if target.is_dir() else (Path(job.save_dir) if job.save_dir else self.download_dir)
+                    if folder.exists():
+                        os.startfile(str(folder))  # type: ignore[attr-defined]
+            return web.json_response({"ok": True, "path": str(target)})
+        except OSError as exc:
+            return web.json_response({"error": str(exc)}, status=500)
+
+    async def _handle_get_settings(self, request: web.Request) -> web.Response:
+        return web.json_response({"settings": self.settings.to_dict()})
+
+    async def _handle_update_settings(self, request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "Invalid JSON object"}, status=400)
+        try:
+            updated = self.update_settings(
+                default_download_dir=body.get("default_download_dir"),
+                ask_where_to_save=body.get("ask_where_to_save"),
+                minimize_to_tray_on_close=body.get("minimize_to_tray_on_close"),
+                auto_category_folders=body.get("auto_category_folders"),
+            )
+            return web.json_response({"settings": updated.to_dict()})
+        except DownloadError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+    async def _handle_browse_folder(self, request: web.Request) -> web.Response:
+        initial = str(self.download_dir)
+        with contextlib.suppress(Exception):
+            body = await request.json()
+            if isinstance(body, dict) and body.get("initial_dir"):
+                initial = str(body["initial_dir"])
+        try:
+            if self.browse_handler is not None:
+                chosen = await asyncio.to_thread(self.browse_handler, initial)
+            else:
+                chosen = await asyncio.to_thread(browse_folder_dialog, initial)
+            if chosen:
+                self.update_settings(recent_folder=chosen)
+            return web.json_response({"folder": chosen, "cancelled": chosen is None})
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=500)
+
+    async def _handle_show_window(self, request: web.Request) -> web.Response:
+        if self.show_window_handler is not None:
+            self.show_window_handler()
+        return web.json_response({"ok": True, "shown": self.show_window_handler is not None})
 
     async def _handle_pause(self, request: web.Request) -> web.Response:
         job = self.jobs.get(request.match_info["id"])
@@ -546,7 +783,7 @@ class DownloadQueueServer:
         job = self.jobs.get(request.match_info["id"])
         if not job:
             return web.json_response({"error": "Job not found"}, status=404)
-        if job.status in ("paused", "failed"):
+        if job.status in ("paused", "failed", "awaiting_save"):
             job.status = "queued"
             job.error = None
             job.cancel_requested = False
@@ -650,10 +887,11 @@ class DownloadQueueServer:
             if not candidates:
                 raise DownloadError("No active network interfaces available")
 
+            job_dir = Path(job.save_dir) if job.save_dir else self.download_dir
             if is_torrent_target(job.url):
                 final_path = await download_torrent(
                     job.url,
-                    self.download_dir,
+                    job_dir,
                     candidates,
                     progress_callback=on_progress,
                     stop_event=job.stop_event,
@@ -661,7 +899,7 @@ class DownloadQueueServer:
             else:
                 target_url = job.url
                 dl_headers = dict(job.headers)
-                out_arg = job.output_path or (str(self.download_dir) + "\\")
+                out_arg = job.output_path or (str(job_dir) + "\\")
                 detected_stream = None
 
                 if job.extract_media:
@@ -672,11 +910,18 @@ class DownloadQueueServer:
                     )
                     target_url = media.url
                     dl_headers = {**media.headers, **dl_headers}
-                    job.filename = media.filename
+                    media_ext = Path(media.filename).suffix
+                    if job.filename and job.filename != "pending" and job.output_path and not job.output_path.endswith(("\\", "/")):
+                        chosen_name = sanitize_filename(job.filename)
+                        if not has_file_extension(chosen_name) and media_ext:
+                            chosen_name = sanitize_filename(chosen_name + media_ext)
+                        job.filename = chosen_name
+                        out_arg = str((job_dir / chosen_name).resolve())
+                    else:
+                        job.filename = media.filename
+                        out_arg = str((job_dir / sanitize_filename(media.filename)).resolve())
                     if media.filesize:
                         job.total_size = media.filesize
-                    if not job.output_path or job.output_path.endswith(("\\", "/")):
-                        out_arg = str((self.download_dir / sanitize_filename(media.filename)).resolve())
                     if media.is_manifest:
                         detected_stream = is_stream_manifest(target_url) or "hls"
                 elif not job.mirrors:

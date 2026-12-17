@@ -87,14 +87,15 @@ async def _probe_head(
         final_url = resp.url
         size = parse_int_header(resp.headers.get("Content-Length"))
         accept_ranges = (resp.headers.get("Accept-Ranges") or "").lower() == "bytes"
+        ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         return ProbeResult(
             final_url=final_url,
             total_size=size,
             supports_ranges=accept_ranges and (size is None or size > 0),
-            filename=extract_filename(final_url, resp.headers.get("Content-Disposition")),
+            filename=extract_filename(final_url, resp.headers.get("Content-Disposition"), ctype),
             etag=(resp.headers.get("ETag") or "").strip(),
             last_modified=(resp.headers.get("Last-Modified") or "").strip(),
-            content_type=(resp.headers.get("Content-Type") or "").split(";")[0].strip().lower(),
+            content_type=ctype,
             status=resp.status,
             cookies=session.filter_cookies(final_url),
             effective_user_agent=effective_ua,
@@ -115,14 +116,15 @@ async def _probe_plain_get(
         final_url = resp.url
         size = parse_int_header(resp.headers.get("Content-Length"))
         accept_ranges = (resp.headers.get("Accept-Ranges") or "").lower() == "bytes"
+        ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         result = ProbeResult(
             final_url=final_url,
             total_size=size,
             supports_ranges=accept_ranges and size is not None and size > 1,
-            filename=extract_filename(final_url, resp.headers.get("Content-Disposition")),
+            filename=extract_filename(final_url, resp.headers.get("Content-Disposition"), ctype),
             etag=(resp.headers.get("ETag") or "").strip(),
             last_modified=(resp.headers.get("Last-Modified") or "").strip(),
-            content_type=(resp.headers.get("Content-Type") or "").split(";")[0].strip().lower(),
+            content_type=ctype,
             status=resp.status,
             cookies=session.filter_cookies(final_url),
             effective_user_agent=effective_ua,
@@ -195,7 +197,7 @@ async def _probe_once_with_ua(
                             final_url=final_url,
                             total_size=total_size,
                             supports_ranges=(total_size is None or total_size > 1),
-                            filename=extract_filename(final_url, cd),
+                            filename=extract_filename(final_url, cd, ctype),
                             etag=etag,
                             last_modified=last_mod,
                             content_type=ctype,
@@ -213,7 +215,7 @@ async def _probe_once_with_ua(
                             final_url=final_url,
                             total_size=size,
                             supports_ranges=False,
-                            filename=extract_filename(final_url, cd),
+                            filename=extract_filename(final_url, cd, ctype),
                             etag=etag,
                             last_modified=last_mod,
                             content_type=ctype,
@@ -232,7 +234,7 @@ async def _probe_once_with_ua(
                                 final_url=final_url,
                                 total_size=0,
                                 supports_ranges=False,
-                                filename=extract_filename(final_url, cd),
+                                filename=extract_filename(final_url, cd, ctype),
                                 etag=etag,
                                 last_modified=last_mod,
                                 content_type=ctype,

@@ -137,7 +137,7 @@
     }
     .status-tag.completed { background: rgba(34, 197, 94, 0.18); color: var(--green); }
     .status-tag.failed { background: rgba(239, 68, 68, 0.18); color: var(--red); }
-    .status-tag.paused { background: rgba(245, 158, 11, 0.18); color: var(--amber); }
+    .status-tag.paused, .status-tag.awaiting_save { background: rgba(245, 158, 11, 0.18); color: var(--amber); }
     .progress-track {
       height: 8px;
       background: #0b1220;
@@ -222,6 +222,14 @@
         <button class="primary" id="addBtn">Start Download</button>
       </div>
       <div class="advanced">
+        <div>
+          <label for="saveDirInput">Save To Folder</label>
+          <div style="display:flex;gap:6px;">
+            <input id="saveDirInput" type="text" placeholder="Default Downloads folder" />
+            <button type="button" id="browseDirBtn" style="white-space:nowrap;">Browse...</button>
+            <button type="button" id="setDefaultBtn" style="white-space:nowrap;">Set Default</button>
+          </div>
+        </div>
         <div>
           <label for="mirrorsInput">Optional Mirrors (comma-separated URLs)</label>
           <input id="mirrorsInput" type="text" placeholder="https://nbg1-speed.hetzner.com/1GB.bin" />
@@ -338,6 +346,7 @@
             <span>${job.status === "downloading" ? fmtSpeed(job.speed_bps) + " (" + ((job.speed_bps * 8) / 1e6).toFixed(0) + " Mbps)" : ""}</span>
             <div style="display:flex;gap:6px;" class="actions"></div>
           </div>
+          ${job.save_dir ? `<div class="ifaces-split">Save folder: ${job.save_dir}</div>` : ""}
           ${split ? `<div class="ifaces-split">${split}</div>` : ""}
           ${job.error ? `<div class="ifaces-split" style="color:#fca5a5;">${job.error}</div>` : ""}
         `;
@@ -350,13 +359,23 @@
           b.onclick = async () => { await fn(); await refreshOnce(); };
           act.appendChild(b);
         };
+        if (job.status === "awaiting_save") {
+          addBtn("Confirm & Start", () => api(`/api/downloads/${job.id}/confirm`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ save_dir: document.getElementById("saveDirInput").value.trim() || job.save_dir, start_now: true })
+          }), "sm primary");
+        }
         if (job.status === "downloading" || job.status === "queued") {
           addBtn("Pause", () => api(`/api/downloads/${job.id}/pause`, { method: "POST" }));
         }
         if (job.status === "paused" || job.status === "failed") {
           addBtn("Resume", () => api(`/api/downloads/${job.id}/resume`, { method: "POST" }));
         }
-        if (job.status === "downloading" || job.status === "queued" || job.status === "paused") {
+        if (job.status === "completed") {
+          addBtn("Open Folder", () => api(`/api/downloads/${job.id}/open-folder`, { method: "POST" }));
+        }
+        if (job.status === "downloading" || job.status === "queued" || job.status === "paused" || job.status === "awaiting_save") {
           addBtn("Cancel", () => api(`/api/downloads/${job.id}/cancel`, { method: "POST" }), "sm danger");
         } else {
           addBtn("Remove", () => api(`/api/downloads/${job.id}`, { method: "DELETE" }));
@@ -365,9 +384,19 @@
       }
     }
 
+    let saveDirTouched = false;
+    document.getElementById("saveDirInput").addEventListener("input", () => { saveDirTouched = true; });
+
     async function refreshOnce() {
       try {
-        const [ifRes, dlRes] = await Promise.all([api("/api/interfaces"), api("/api/downloads")]);
+        const [ifRes, dlRes, cfgRes] = await Promise.all([
+          api("/api/interfaces"),
+          api("/api/downloads"),
+          api("/api/settings").catch(() => null),
+        ]);
+        if (cfgRes && cfgRes.settings && !saveDirTouched) {
+          document.getElementById("saveDirInput").value = cfgRes.settings.default_download_dir || "";
+        }
         document.getElementById("tokenCard").style.display = "none";
         document.getElementById("connDot").classList.add("ok");
         document.getElementById("connLabel").textContent = "Online";
@@ -414,9 +443,48 @@
       }
     });
 
+    document.getElementById("browseDirBtn").addEventListener("click", async () => {
+      const inp = document.getElementById("saveDirInput");
+      const msg = document.getElementById("addMsg");
+      try {
+        const res = await api("/api/browse-folder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ initial_dir: inp.value.trim() || undefined })
+        });
+        if (res.folder) {
+          inp.value = res.folder;
+          saveDirTouched = true;
+        }
+      } catch (err) {
+        msg.style.color = "#ef4444";
+        msg.textContent = err.message;
+      }
+    });
+
+    document.getElementById("setDefaultBtn").addEventListener("click", async () => {
+      const dir = document.getElementById("saveDirInput").value.trim();
+      const msg = document.getElementById("addMsg");
+      if (!dir) return;
+      try {
+        await api("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ default_download_dir: dir })
+        });
+        saveDirTouched = false;
+        msg.style.color = "#22c55e";
+        msg.textContent = `Default download folder saved: ${dir}`;
+      } catch (err) {
+        msg.style.color = "#ef4444";
+        msg.textContent = err.message;
+      }
+    });
+
     document.getElementById("addBtn").addEventListener("click", async () => {
       const url = document.getElementById("urlInput").value.trim();
       const filename = document.getElementById("filenameInput").value.trim();
+      const save_dir = document.getElementById("saveDirInput").value.trim();
       const mirrors = document.getElementById("mirrorsInput").value
         .split(",").map(s => s.trim()).filter(Boolean);
       const extract = document.getElementById("extractChk").checked;
@@ -427,7 +495,15 @@
         await api("/api/downloads", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url, filename: filename || undefined, mirrors, extract, extract_media })
+          body: JSON.stringify({
+            url,
+            filename: filename || undefined,
+            save_dir: save_dir || undefined,
+            mirrors,
+            extract,
+            extract_media,
+            source: "web"
+          })
         });
         document.getElementById("urlInput").value = "";
         document.getElementById("filenameInput").value = "";

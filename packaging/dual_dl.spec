@@ -66,10 +66,42 @@ exe = EXE(
     icon=icon_arg,
 )
 
+gui_a = Analysis(
+    [str(ROOT / "speedforge_gui.py")],
+    pathex=[str(ROOT)],
+    binaries=[],
+    datas=[],
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["libtorrent"],
+    noarchive=False,
+)
+gui_pyz = PYZ(gui_a.pure)
+
+gui_exe = EXE(
+    gui_pyz,
+    gui_a.scripts,
+    [],
+    exclude_binaries=True,
+    name="SpeedForgeGUI",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    disable_windowed_traceback=False,
+    icon=icon_arg,
+)
+
 coll = COLLECT(
     exe,
+    gui_exe,
     a.binaries,
     a.datas,
+    gui_a.binaries,
+    gui_a.datas,
     strip=False,
     upx=False,
     upx_exclude=[],

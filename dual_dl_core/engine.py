@@ -1123,6 +1123,16 @@ async def download_file(
     final_path, part_path, meta_path = resolve_output_paths(
         output, canonical.filename, overwrite=overwrite, restart=restart
     )
+    if progress_callback is not None:
+        progress_callback(
+            {
+                "total_size": canonical.total_size,
+                "completed_bytes": 0,
+                "speed_bps": 0.0,
+                "final_path": str(final_path),
+                "interfaces": {},
+            }
+        )
     if final_path.parent and str(final_path.parent) != ".":
         final_path.parent.mkdir(parents=True, exist_ok=True)
 

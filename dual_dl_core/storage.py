@@ -7,6 +7,7 @@ import ctypes
 import ctypes.wintypes as wintypes
 import hashlib
 import json
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -25,6 +26,61 @@ _FILENAME_RE = re.compile(
     r"""filename\s*=\s*("([^"]+)"|([^;\r\n]+))""",
     re.IGNORECASE,
 )
+_VALID_EXT_RE = re.compile(r"^\.[a-zA-Z0-9]{1,12}$")
+
+MIME_EXTENSION_MAP: dict[str, str] = {
+    "application/zip": ".zip",
+    "application/x-zip-compressed": ".zip",
+    "application/x-7z-compressed": ".7z",
+    "application/x-rar-compressed": ".rar",
+    "application/vnd.rar": ".rar",
+    "application/x-tar": ".tar",
+    "application/gzip": ".gz",
+    "application/x-gzip": ".gz",
+    "application/x-xz": ".xz",
+    "application/pdf": ".pdf",
+    "application/x-msdownload": ".exe",
+    "application/vnd.microsoft.portable-executable": ".exe",
+    "application/x-msi": ".msi",
+    "application/vnd.android.package-archive": ".apk",
+    "application/x-iso9660-image": ".iso",
+    "application/x-apple-diskimage": ".dmg",
+    "video/mp4": ".mp4",
+    "video/x-matroska": ".mkv",
+    "video/webm": ".webm",
+    "video/x-msvideo": ".avi",
+    "video/quicktime": ".mov",
+    "audio/mpeg": ".mp3",
+    "audio/flac": ".flac",
+    "audio/wav": ".wav",
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "application/x-bittorrent": ".torrent",
+}
+
+
+def has_file_extension(name: str) -> bool:
+    """Return True if filename ends in a plausible alphanumeric extension (e.g. .mp4)."""
+    return bool(_VALID_EXT_RE.match(Path(name.strip()).suffix))
+
+
+def infer_extension_from_mime(content_type: str | None) -> str:
+    """Map concrete HTTP Content-Type values to a file extension."""
+    if not content_type:
+        return ""
+    mime = content_type.split(";", 1)[0].strip().lower()
+    if not mime or mime in (
+        "application/octet-stream",
+        "binary/octet-stream",
+        "text/html",
+        "application/xhtml+xml",
+    ):
+        return ""
+    if mime in MIME_EXTENSION_MAP:
+        return MIME_EXTENSION_MAP[mime]
+    guessed = mimetypes.guess_extension(mime) or ""
+    return guessed if _VALID_EXT_RE.match(guessed) else ""
 
 
 class RangeTracker:
@@ -147,16 +203,25 @@ def sanitize_filename(name: str, fallback: str = "downloaded_file") -> str:
     return cleaned
 
 
-def extract_filename(url: str, content_disposition: str | None) -> str:
+def extract_filename(
+    url: str,
+    content_disposition: str | None,
+    content_type: str | None = None,
+) -> str:
     cd_name = parse_content_disposition(content_disposition)
     if cd_name:
         leaf = cd_name.replace("\\", "/").split("/")[-1]
-        return sanitize_filename(leaf)
-    url_path = urlparse(url).path
-    base = url_path.rstrip("/").split("/")[-1] if url_path else ""
-    if base:
-        return sanitize_filename(base)
-    return "downloaded_file"
+        base = sanitize_filename(leaf)
+    else:
+        url_path = urlparse(url).path
+        leaf = url_path.rstrip("/").split("/")[-1] if url_path else ""
+        base = sanitize_filename(leaf) if leaf else "downloaded_file"
+
+    if not has_file_extension(base):
+        ext = infer_extension_from_mime(content_type)
+        if ext:
+            base = sanitize_filename(base + ext)
+    return base
 
 
 def resolve_output_paths(
@@ -172,6 +237,9 @@ def resolve_output_paths(
         if raw.endswith(("/", "\\")) or candidate.is_dir():
             base_target = candidate / detected_name
         else:
+            det_suffix = Path(detected_name).suffix
+            if not candidate.suffix and det_suffix and not candidate.exists():
+                candidate = candidate.with_name(candidate.name + det_suffix)
             base_target = candidate
     else:
         base_target = Path(detected_name)

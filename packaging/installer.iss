@@ -1,10 +1,11 @@
 #define MyAppName "SpeedForge"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.1.0"
 #endif
 #define MyAppPublisher "nycure"
 #define MyAppURL "https://github.com/nycure/SpeedForge"
 #define MyAppExeName "SpeedForge.exe"
+#define MyAppGuiExeName "SpeedForgeGUI.exe"
 
 [Setup]
 AppId={{8F6E2F9A-4D2C-4E1B-9F1A-62E8C01D4E31}
@@ -41,18 +42,18 @@ Name: "nativehost"; Description: "Register Chrome & Edge Native Messaging host (
 Source: "..\dist\SpeedForge\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#MyAppName} Tray & Dashboard"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--tray --open-browser"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppGuiExeName}"
 Name: "{group}\{#MyAppName} CLI Prompt"; Filename: "{cmd}"; Parameters: "/k ""{app}\{#MyAppExeName}"" --help"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--tray --open-browser"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppGuiExeName}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SpeedForge"; ValueData: """{app}\{#MyAppExeName}"" --tray"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SpeedForge"; ValueData: """{app}\{#MyAppGuiExeName}"" --tray"; Flags: uninsdeletevalue; Tasks: autostart
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: NeedsAddPath(ExpandConstant('{app}')); Tasks: addtopath
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-native-host"; Flags: runhidden waituntilterminated; Tasks: nativehost
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--tray --open-browser"; Description: "Launch SpeedForge Tray & Web Dashboard"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppGuiExeName}"; Description: "Launch SpeedForge Desktop App"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall-native-host"; Flags: runhidden waituntilterminated

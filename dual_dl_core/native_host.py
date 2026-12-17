@@ -11,11 +11,13 @@ import time
 import urllib.error
 import urllib.request
 
+from .models import APP_VERSION
 from .queue_daemon import DEFAULT_SERVER_PORT, load_or_create_server_token
 from .storage import save_meta_atomic
 
 NATIVE_HOST_NAME = "com.dualdl.host"
 DEFAULT_STATE_DIR = Path.home() / ".dual_dl"
+DEFAULT_EDGE_EXTENSION_ID = "kleflgkjpejdnlpfolgieaendghjpncf"
 
 
 def read_native_message(stream=None) -> dict | None:
@@ -55,7 +57,8 @@ def read_server_state(state_dir: Path = DEFAULT_STATE_DIR) -> dict | None:
 
 def _check_daemon_health(port: int) -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.6) as resp:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/api/health", timeout=0.6) as resp:
             if resp.status == 200:
                 body = json.loads(resp.read().decode("utf-8"))
                 return bool(body.get("ok"))
@@ -96,7 +99,7 @@ def handle_native_command(
     """Process one Native Messaging command and return a response dict."""
     cmd = str(msg.get("cmd") or "").lower()
     if cmd == "ping":
-        return {"ok": True, "version": "1.0.0"}
+        return {"ok": True, "version": APP_VERSION}
 
     token = load_or_create_server_token(state_dir)
     state = read_server_state(state_dir) or {}
@@ -147,22 +150,25 @@ def build_native_host_manifests(
     extension_ids: list[str] | None = None,
 ) -> tuple[dict, dict]:
     origins = [f"chrome-extension://{eid.strip()}/" for eid in (extension_ids or []) if eid.strip()]
-    if not origins:
-        origins = ["chrome-extension://REPLACE_WITH_YOUR_EXTENSION_ID/"]
+    chrome_origins = list(origins) if origins else ["chrome-extension://REPLACE_WITH_YOUR_EXTENSION_ID/"]
+    edge_default = f"chrome-extension://{DEFAULT_EDGE_EXTENSION_ID}/"
+    edge_origins = list(origins) if origins else [edge_default]
+    if edge_default not in edge_origins:
+        edge_origins.append(edge_default)
 
     chrome_manifest = {
         "name": NATIVE_HOST_NAME,
         "description": "SpeedForge / DualDL Native Messaging Host",
         "path": str(launcher_path),
         "type": "stdio",
-        "allowed_origins": origins,
+        "allowed_origins": chrome_origins,
     }
     edge_manifest = {
         "name": NATIVE_HOST_NAME,
         "description": "SpeedForge / DualDL Native Messaging Host",
         "path": str(launcher_path),
         "type": "stdio",
-        "allowed_origins": origins,
+        "allowed_origins": edge_origins,
     }
     return chrome_manifest, edge_manifest
 

@@ -201,17 +201,21 @@ def test_native_messaging_binary_framing_roundtrip():
 def test_native_host_commands_ping_and_credentials(tmp_path):
     assert handle_native_command({"cmd": "ping"}, state_dir=tmp_path) == {
         "ok": True,
-        "version": "1.0.0",
+        "version": APP_VERSION,
     }
 
-    creds = handle_native_command({"cmd": "get_credentials"}, state_dir=tmp_path)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        unused_port = s.getsockname()[1]
+
+    creds = handle_native_command({"cmd": "get_credentials", "port": unused_port}, state_dir=tmp_path)
     assert creds["ok"] is True
-    assert creds["port"] == 9742
+    assert creds["port"] == unused_port
     assert len(creds["token"]) == 64
     assert creds["running"] is False
 
     denied = handle_native_command(
-        {"cmd": "ensure_daemon"},
+        {"cmd": "ensure_daemon", "port": unused_port},
         state_dir=tmp_path,
         spawn_if_needed=False,
     )
@@ -438,7 +442,7 @@ def test_updater_semver_and_release_payload_and_sha256(tmp_path):
 
 def test_packaging_manifests_valid_and_branded(capsys):
     assert APP_NAME == "SpeedForge"
-    assert APP_VERSION == "1.0.0"
+    assert APP_VERSION == "1.1.0"
     assert GITHUB_REPO == "nycure/SpeedForge"
 
     pyproj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -481,5 +485,5 @@ def test_packaging_manifests_valid_and_branded(capsys):
     with pytest.raises(SystemExit) as exc:
         parser.parse_args(["--version"])
     assert exc.value.code == 0
-    assert "SpeedForge 1.0.0" in capsys.readouterr().out
+    assert f"{APP_NAME} {APP_VERSION}" in capsys.readouterr().out
     assert hasattr(dual_dl, "SpeedForgeTrayApp")

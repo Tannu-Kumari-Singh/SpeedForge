@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "1.1.0",
     [switch]$SkipInstaller
 )
 
@@ -17,7 +17,9 @@ python -m PyInstaller --noconfirm --clean packaging\dual_dl.spec
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
 
 $ExePath = Join-Path $Root "dist\SpeedForge\SpeedForge.exe"
+$GuiExePath = Join-Path $Root "dist\SpeedForge\SpeedForgeGUI.exe"
 if (-not (Test-Path $ExePath)) { throw "Expected executable missing: $ExePath" }
+if (-not (Test-Path $GuiExePath)) { throw "Expected GUI executable missing: $GuiExePath" }
 
 Write-Host "==> Running executable smoke checks..." -ForegroundColor Cyan
 & $ExePath --version

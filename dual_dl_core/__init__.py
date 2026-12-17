@@ -1,5 +1,19 @@
 from .backends import create_backend_session, is_backend_available
-from .cli import build_parser, main, parse_headers, parse_iface_workers, validate_url
+from .cli import (
+    build_parser,
+    gui_main,
+    main,
+    parse_headers,
+    parse_iface_workers,
+    try_focus_running_instance,
+    validate_url,
+)
+from .desktop_ui import (
+    SpeedForgeDesktopApp,
+    apply_dark_titlebar,
+    derive_default_filename,
+    enable_windows_dpi_awareness,
+)
 from .engine import console, download_file, download_single_stream
 from .extractors import (
     ExtractedMedia,
@@ -36,6 +50,7 @@ from .models import (
     ProbeResult,
 )
 from .native_host import (
+    DEFAULT_EDGE_EXTENSION_ID,
     NATIVE_HOST_NAME,
     build_native_host_manifests,
     handle_native_command,
@@ -62,6 +77,15 @@ from .queue_daemon import (
     parse_batch_file,
     run_batch_downloads,
     run_queue_server,
+)
+from .settings import (
+    AppSettings,
+    browse_folder_dialog,
+    load_settings,
+    pick_category_subfolder,
+    record_recent_folder,
+    save_settings,
+    validate_save_dir,
 )
 from .streams import (
     SegmentSpec,
@@ -110,10 +134,12 @@ from .updater import (
 __all__ = [
     "APP_NAME",
     "APP_VERSION",
+    "AppSettings",
     "BDPScaler",
     "BatchEntry",
     "ChunkTask",
     "ContentRangeInfo",
+    "DEFAULT_EDGE_EXTENSION_ID",
     "DEFAULT_SERVER_PORT",
     "DEFAULT_USER_AGENT",
     "DiskWriter",
@@ -133,9 +159,12 @@ __all__ = [
     "ProbeResult",
     "RangeTracker",
     "SegmentSpec",
+    "SpeedForgeDesktopApp",
     "SpeedForgeTrayApp",
     "UpdateInfo",
     "all_local_ips",
+    "apply_dark_titlebar",
+    "browse_folder_dialog",
     "build_dns_query",
     "build_initial_chunks",
     "build_native_host_manifests",
@@ -147,11 +176,13 @@ __all__ = [
     "console",
     "create_backend_session",
     "create_tray_icon_image",
+    "derive_default_filename",
     "detect_interfaces",
     "download_file",
     "download_single_stream",
     "download_stream",
     "download_torrent",
+    "enable_windows_dpi_awareness",
     "enable_windows_sparse",
     "execute_power_action",
     "extract_filename",
@@ -159,6 +190,7 @@ __all__ = [
     "get_windows_adapter_maps",
     "get_windows_dns_map",
     "get_windows_if_index_map",
+    "gui_main",
     "handle_native_command",
     "install_native_host",
     "is_backend_available",
@@ -169,6 +201,7 @@ __all__ = [
     "is_ytdlp_available",
     "is_torrent_target",
     "load_meta",
+    "load_settings",
     "main",
     "make_connector",
     "parse_batch_file",
@@ -183,12 +216,14 @@ __all__ = [
     "parse_release_payload",
     "parse_retry_after",
     "parse_semver",
+    "pick_category_subfolder",
     "preflight_probe_all",
     "preflight_probe_mirrors",
     "probe_url_on_interface",
     "query_dns_over_interface",
     "read_native_message",
     "read_server_state",
+    "record_recent_folder",
     "resolve_media_url",
     "resolve_media_url_sync",
     "resolve_output_paths",
@@ -202,8 +237,11 @@ __all__ = [
     "safe_unlink",
     "sanitize_filename",
     "save_meta_atomic",
+    "save_settings",
+    "try_focus_running_instance",
     "uninstall_native_host",
     "validate_resume",
+    "validate_save_dir",
     "validate_url",
     "verify_update_sha256",
     "write_native_message",

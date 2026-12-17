@@ -4,6 +4,6 @@
   "path": "SpeedForge.exe",
   "type": "stdio",
   "allowed_origins": [
-    "chrome-extension://REPLACE_WITH_YOUR_EXTENSION_ID/"
+    "chrome-extension://kleflgkjpejdnlpfolgieaendghjpncf/"
   ]
 }
