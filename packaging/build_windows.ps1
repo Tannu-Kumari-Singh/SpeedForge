@@ -60,12 +60,14 @@ $FfStage = Join-Path $ExtStage "firefox"
 New-Item -ItemType Directory -Force -Path $ChromStage, $FfStage | Out-Null
 
 Get-ChildItem (Join-Path $Root "extension") | Where-Object { $_.Name -ne "manifest.firefox.json" } | Copy-Item -Destination $ChromStage -Recurse -Force
-Compress-Archive -Path (Join-Path $ChromStage "*") -DestinationPath $ExtChromiumZip -CompressionLevel Optimal
+python -c "from pathlib import Path; import zipfile; src = Path(r'$ChromStage'); dst = Path(r'$ExtChromiumZip'); z = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED); [z.write(p, p.relative_to(src).as_posix()) for p in sorted(src.rglob('*')) if p.is_file()]; z.close()"
+if ($LASTEXITCODE -ne 0) { throw "Failed to create Chromium extension ZIP" }
 Copy-Item $ExtChromiumZip $ExtZip -Force
 
 Get-ChildItem (Join-Path $Root "extension") | Where-Object { $_.Name -notin @("manifest.json", "manifest.firefox.json") } | Copy-Item -Destination $FfStage -Recurse -Force
 Copy-Item (Join-Path $Root "extension\manifest.firefox.json") (Join-Path $FfStage "manifest.json") -Force
-Compress-Archive -Path (Join-Path $FfStage "*") -DestinationPath $ExtFirefoxZip -CompressionLevel Optimal
+python -c "from pathlib import Path; import zipfile; src = Path(r'$FfStage'); dst = Path(r'$ExtFirefoxZip'); z = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED); [z.write(p, p.relative_to(src).as_posix()) for p in sorted(src.rglob('*')) if p.is_file()]; z.close()"
+if ($LASTEXITCODE -ne 0) { throw "Failed to create Firefox extension ZIP" }
 Remove-Item $ExtStage -Recurse -Force
 
 if (-not $SkipInstaller) {

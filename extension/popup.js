@@ -159,7 +159,12 @@ async function refreshTabMedia(settings) {
       const lbl = document.createElement("div");
       lbl.className = "media-label";
       lbl.title = item.url;
-      lbl.innerHTML = `<span style="color:var(--amber);font-weight:600;">[${escHtml(item.kind)}]</span> ${escHtml(item.label)}`;
+      const kindSpan = document.createElement("span");
+      kindSpan.style.color = "var(--amber)";
+      kindSpan.style.fontWeight = "600";
+      kindSpan.textContent = `[${String(item.kind ?? "")}]`;
+      lbl.appendChild(kindSpan);
+      lbl.appendChild(document.createTextNode(` ${String(item.label ?? "")}`));
       const dlBtn = document.createElement("button");
       dlBtn.className = "primary";
       dlBtn.textContent = "Download";
@@ -359,28 +364,61 @@ async function refresh() {
         card.className = "job";
 
         const splitParts = Object.entries(job.interfaces || {}).map(
-          ([name, st]) => `${escHtml(name)}: ${fmtBytes(st.bytes)} (${fmtSpeed(st.bps)})`
+          ([name, st]) => `${name}: ${fmtBytes(st.bytes)} (${fmtSpeed(st.bps)})`
         );
         const safePct = Math.max(0, Math.min(100, Number(job.progress_pct) || 0));
-        const safeTitle = escHtml(job.filename || job.url);
-        const safeStatus = escHtml(job.status);
+        const rawTitle = String(job.filename || job.url || "");
+        const rawStatus = String(job.status || "");
 
-        card.innerHTML = `
-          <div class="job-top">
-            <div class="job-name" title="${safeTitle}">${safeTitle}</div>
-            <div class="job-status ${safeStatus}">${safeStatus}</div>
-          </div>
-          <div class="bar-bg"><div class="bar-fill ${job.status === "completed" ? "done" : ""}" style="width:${safePct}%"></div></div>
-          <div class="job-meta">
-            <span>${fmtBytes(job.completed_bytes)} / ${job.total_size ? fmtBytes(job.total_size) : "?"} (${safePct}%)</span>
-            <span>${job.status === "downloading" ? fmtSpeed(job.speed_bps) : ""}</span>
-          </div>
-          ${splitParts.length ? `<div class="iface-split mono">${splitParts.join(" | ")}</div>` : ""}
-          ${job.error ? `<div class="iface-split" style="color:#B91C1C;font-weight:500;">${escHtml(job.error)}</div>` : ""}
-          <div class="job-actions"></div>
-        `;
+        const top = document.createElement("div");
+        top.className = "job-top";
+        const nameEl = document.createElement("div");
+        nameEl.className = "job-name";
+        nameEl.title = rawTitle;
+        nameEl.textContent = rawTitle;
+        const statusEl = document.createElement("div");
+        statusEl.className = `job-status ${rawStatus}`;
+        statusEl.textContent = rawStatus;
+        top.appendChild(nameEl);
+        top.appendChild(statusEl);
+        card.appendChild(top);
 
-        const actions = card.querySelector(".job-actions");
+        const barBg = document.createElement("div");
+        barBg.className = "bar-bg";
+        const barFill = document.createElement("div");
+        barFill.className = `bar-fill ${job.status === "completed" ? "done" : ""}`;
+        barFill.style.width = `${safePct}%`;
+        barBg.appendChild(barFill);
+        card.appendChild(barBg);
+
+        const meta = document.createElement("div");
+        meta.className = "job-meta";
+        const sizeSpan = document.createElement("span");
+        sizeSpan.textContent = `${fmtBytes(job.completed_bytes)} / ${job.total_size ? fmtBytes(job.total_size) : "?"} (${safePct}%)`;
+        const spdSpan = document.createElement("span");
+        spdSpan.textContent = job.status === "downloading" ? fmtSpeed(job.speed_bps) : "";
+        meta.appendChild(sizeSpan);
+        meta.appendChild(spdSpan);
+        card.appendChild(meta);
+
+        if (splitParts.length) {
+          const splitEl = document.createElement("div");
+          splitEl.className = "iface-split mono";
+          splitEl.textContent = splitParts.join(" | ");
+          card.appendChild(splitEl);
+        }
+        if (job.error) {
+          const errEl = document.createElement("div");
+          errEl.className = "iface-split";
+          errEl.style.color = "#B91C1C";
+          errEl.style.fontWeight = "500";
+          errEl.textContent = String(job.error);
+          card.appendChild(errEl);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "job-actions";
+        card.appendChild(actions);
         const addBtn = (label, fn) => {
           const b = document.createElement("button");
           b.textContent = label;

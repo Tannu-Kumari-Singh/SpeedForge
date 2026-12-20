@@ -69,7 +69,13 @@ function renderList() {
     const txt = document.createElement("span");
     txt.className = "url";
     txt.title = item.url;
-    txt.innerHTML = `${item.text ? `<strong>${escHtml(item.text)}</strong> — ` : ""}${escHtml(item.url)}`;
+    if (item.text) {
+      const strong = document.createElement("strong");
+      strong.textContent = item.text;
+      txt.appendChild(strong);
+      txt.appendChild(document.createTextNode(" — "));
+    }
+    txt.appendChild(document.createTextNode(item.url));
     row.appendChild(cb);
     row.appendChild(txt);
     box.appendChild(row);
