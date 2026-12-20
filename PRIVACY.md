@@ -1,15 +1,19 @@
-# Privacy Policy — SpeedForge Browser Extension
+# Privacy Policy — SpeedForge
 
 **Last Updated:** December 2026
 
-SpeedForge (and its browser extension) operates **100% locally** on your device.
+SpeedForge (including the **Windows Desktop App**, **CLI**, **Extension Companion**, and **Browser Extension**) operates locally on your device.
 
-## Data Collection & Storage
-- **No external telemetry or analytics:** The extension does not send your browsing history, downloaded URLs, cookies, or personal data to any external server operated by the author.
-- **Localhost communication only:** When a download is intercepted (or triggered via the context menu), the extension sends the download URL, filename, `Referer`, `User-Agent`, and applicable site cookies exclusively to your own local SpeedForge daemon running on `http://127.0.0.1` (default port `9742`), authenticated by a locally generated random bearer token.
-- **Native Messaging:** Optional Native Messaging (`com.dualdl.host`) communicates strictly with the SpeedForge or SpeedForge Companion executable installed on your own computer to auto-start the local queue daemon and synchronize the local auth token.
-- **Companion Installer Download (User-Triggered Only):** On initial setup (`setup.html`), clicking the **"Download SpeedForge Companion (.exe)"** button triggers a standard browser download of `SpeedForgeCompanion-Setup-win64.exe` from the project's official GitHub Releases page. No background downloads or silent executions ever occur.
-- **Local Extension Storage:** Extension preferences (daemon port, token, minimum interception size, and excluded domains/extensions) are stored locally in `chrome.storage.local` and never synced to external servers.
+## Data Collection & Network Activity
+- **No external telemetry or analytics:** SpeedForge does not collect usage telemetry, analytics, crash reports, advertising identifiers, or personal data, and never sends your browsing history, download URLs, cookies, or files to any server operated by the author.
+- **Direct transfers on your own interfaces:** Downloads, streams, and torrents initiated through the Desktop App, CLI, or Companion connect directly between your local network adapters (such as Wi-Fi and USB tethering) and the destination URLs, mirrors, or peers you choose.
+- **Localhost bridge (`http://127.0.0.1`):** When the Browser Extension intercepts a download or sends a URL from the popup/context menu, it transmits only the download URL, filename, `Referer`, `User-Agent`, and applicable site cookies exclusively over loopback (`http://127.0.0.1`, default port `9742`) to your local SpeedForge daemon, authenticated by a locally generated random bearer token.
+- **Native Messaging (`com.dualdl.host`):** Extension Native Messaging communicates strictly with the `SpeedForge` or `SpeedForgeCompanion` executable installed on your own computer to auto-start the local daemon and synchronize the local auth token.
+- **User-triggered update checks & Companion download only:**
+  - When you explicitly check for updates (`--check-update`, Check for Updates in the app, or `/api/updates`), SpeedForge queries `https://api.github.com/repos/nycure/SpeedForge/releases/latest` (sending only standard GitHub API `Accept` and `User-Agent: SpeedForge/<version>` headers).
+  - On initial extension setup (`setup.html`), clicking **"Download SpeedForge Companion (.exe)"** triggers a standard browser download of `SpeedForgeCompanion-Setup-win64.exe` from GitHub Releases. No background downloads or silent executions ever occur.
+- **Local storage (`~/.dual_dl/` & browser storage):** Queue state, settings (download folder, adapter preferences, excluded domains/extensions), local bearer tokens (`server_token.json`), and Native Messaging configuration stay strictly on your device and are never synced to external servers.
 
 ## Contact
-Project repository: https://github.com/nycure/SpeedForge
+- Project repository: https://github.com/nycure/SpeedForge
+- Issue tracker & privacy inquiries: https://github.com/nycure/SpeedForge/issues
