@@ -8,6 +8,7 @@ from typing import Any
 
 from .models import DownloadError, WINDOWS_RESERVED_NAMES
 from .storage import save_meta_atomic
+from .time_schedule import parse_time_window
 
 DEFAULT_STATE_DIR = Path.home() / ".dual_dl"
 
@@ -53,6 +54,10 @@ class AppSettings:
     ask_where_to_save: bool = True
     minimize_to_tray_on_close: bool = True
     auto_category_folders: bool = False
+    schedule_enabled: bool = False
+    schedule_window: str = "01:00-07:00"
+    schedule_power_action: str = "none"
+    start_with_windows: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -61,6 +66,10 @@ class AppSettings:
             "ask_where_to_save": bool(self.ask_where_to_save),
             "minimize_to_tray_on_close": bool(self.minimize_to_tray_on_close),
             "auto_category_folders": bool(self.auto_category_folders),
+            "schedule_enabled": bool(self.schedule_enabled),
+            "schedule_window": self.schedule_window,
+            "schedule_power_action": self.schedule_power_action,
+            "start_with_windows": bool(self.start_with_windows),
         }
 
     @classmethod
@@ -68,12 +77,24 @@ class AppSettings:
         fallback = str((Path.home() / "Downloads").resolve())
         default_dir = str(raw.get("default_download_dir") or fallback).strip() or fallback
         recents = [str(p).strip() for p in (raw.get("recent_folders") or []) if str(p).strip()]
+        raw_win = str(raw.get("schedule_window") or "01:00-07:00").strip()
+        try:
+            clean_win = parse_time_window(raw_win).raw
+        except DownloadError:
+            clean_win = "01:00-07:00"
+        raw_power = str(raw.get("schedule_power_action") or "none").strip().lower()
+        if raw_power not in ("none", "sleep", "shutdown"):
+            raw_power = "none"
         return cls(
             default_download_dir=default_dir,
             recent_folders=recents[:10],
             ask_where_to_save=bool(raw.get("ask_where_to_save", True)),
             minimize_to_tray_on_close=bool(raw.get("minimize_to_tray_on_close", True)),
             auto_category_folders=bool(raw.get("auto_category_folders", False)),
+            schedule_enabled=bool(raw.get("schedule_enabled", False)),
+            schedule_window=clean_win,
+            schedule_power_action=raw_power,
+            start_with_windows=bool(raw.get("start_with_windows", False)),
         )
 
 

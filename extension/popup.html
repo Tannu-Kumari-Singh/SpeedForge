@@ -20,7 +20,7 @@
     body {
       margin: 0;
       padding: 12px;
-      width: 400px;
+      width: 420px;
       font-family: system-ui, -apple-system, Segoe UI, sans-serif;
       background: var(--bg);
       color: var(--text);
@@ -57,20 +57,63 @@
       gap: 6px;
       margin-bottom: 8px;
     }
-    .add-bar input {
-      flex: 1;
-      padding: 6px 9px;
+    .add-bar input, .add-bar select {
+      padding: 6px 8px;
       border-radius: 6px;
       border: 1px solid var(--border);
       background: #0b1220;
       color: var(--text);
       font-size: 12px;
     }
+    .add-bar input { flex: 1; }
     .ifaces {
       font-size: 11px;
       color: var(--muted);
       margin-bottom: 8px;
-      line-height: 1.4;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .iface-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px 8px;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .media-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+    }
+    .media-hdr {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-size: 11px;
+    }
+    .media-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 0;
+      border-top: 1px solid rgba(51, 65, 85, 0.5);
+      font-size: 11px;
+    }
+    .media-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 260px;
     }
     .toolbar-row {
       display: flex;
@@ -79,6 +122,7 @@
       margin-bottom: 8px;
       font-size: 11px;
       color: var(--muted);
+      gap: 6px;
     }
     .setup-card {
       background: var(--card);
@@ -106,7 +150,7 @@
       color: var(--text);
       font-size: 12px;
     }
-    .jobs { display: flex; flex-direction: column; gap: 8px; max-height: 310px; overflow-y: auto; }
+    .jobs { display: flex; flex-direction: column; gap: 8px; max-height: 290px; overflow-y: auto; }
     .job {
       background: var(--card);
       border: 1px solid var(--border);
@@ -144,7 +188,7 @@
     }
     button:hover { background: #475569; }
     button.primary { background: var(--accent); color: #082f49; font-weight: 600; }
-    .empty { text-align: center; color: var(--muted); padding: 18px 0; font-size: 12px; }
+    .empty { text-align: center; color: var(--muted); padding: 16px 0; font-size: 12px; }
     a { color: var(--accent); text-decoration: none; font-size: 12px; }
   </style>
 </head>
@@ -167,12 +211,18 @@
 
   <div id="addBar" class="add-bar" style="display:none;">
     <input type="url" id="quickUrl" placeholder="Paste file or stream URL to download..." />
+    <select id="qualitySelect" title="Preferred video stream quality">
+      <option value="best">Best</option>
+      <option value="1080p">1080p</option>
+      <option value="720p">720p</option>
+      <option value="audio">Audio</option>
+    </select>
     <button class="primary" id="quickAddBtn">Download</button>
   </div>
 
   <div id="companionSetup" class="setup-card" style="display:none;">
     <div style="font-weight:700;color:var(--accent);">Install SpeedForge Companion (Required Once)</div>
-    <p>Edge needs the lightweight Windows Companion helper to combine Wi-Fi + 5G USB tethering speeds automatically.</p>
+    <p>SpeedForge needs the lightweight Windows Companion helper to combine Wi-Fi + 5G USB tethering speeds automatically.</p>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <button class="primary" id="openSetupBtn">Open 2-Step Setup Guide</button>
       <a href="#" id="toggleManualLink" style="font-size:11px;color:var(--muted);">Manual token</a>
@@ -187,6 +237,17 @@
   </div>
 
   <div id="ifacesBox" class="ifaces"></div>
+
+  <div id="mediaCard" class="media-card" style="display:none;">
+    <div class="media-hdr">
+      <strong style="color:var(--accent);">Detected Page Media</strong>
+      <div style="display:flex;gap:6px;">
+        <button id="enableSnifferBtn" style="display:none;">Enable Sniffer</button>
+        <button id="grabLinksBtn">Grab All Page Links</button>
+      </div>
+    </div>
+    <div id="mediaList"></div>
+  </div>
 
   <div id="toolbarRow" class="toolbar-row" style="display:none;">
     <span id="saveDirHint"></span>

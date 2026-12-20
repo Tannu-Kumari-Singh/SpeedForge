@@ -1,4 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
+import importlib.util
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
@@ -25,7 +26,13 @@ hiddenimports = [
     "winreg",
 ]
 
-for pkg in ("curl_cffi", "certifi", "cryptography"):
+spec_excludes = [] if importlib.util.find_spec("libtorrent") is not None else ["libtorrent"]
+bundle_pkgs = ["curl_cffi", "certifi", "cryptography"]
+if not spec_excludes:
+    bundle_pkgs.append("libtorrent")
+    hiddenimports.append("libtorrent")
+
+for pkg in bundle_pkgs:
     try:
         pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
         datas.extend(pkg_datas)
@@ -50,7 +57,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["libtorrent"],
+    excludes=spec_excludes,
     noarchive=False,
 )
 pyz = PYZ(a.pure)
@@ -79,7 +86,7 @@ gui_a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["libtorrent"],
+    excludes=spec_excludes,
     noarchive=False,
 )
 gui_pyz = PYZ(gui_a.pure)

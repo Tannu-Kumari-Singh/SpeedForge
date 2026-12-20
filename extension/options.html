@@ -8,13 +8,14 @@
       font-family: system-ui, -apple-system, Segoe UI, sans-serif;
       background: #0f172a;
       color: #f8fafc;
-      max-width: 540px;
+      max-width: 560px;
       margin: 32px auto;
       padding: 20px;
     }
     h1 { font-size: 20px; margin-top: 0; }
     label { display: block; margin-top: 14px; font-size: 13px; color: #cbd5e1; }
-    input, textarea {
+    label.inline { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+    input[type="text"], input[type="number"], input[type="password"] {
       width: 100%;
       margin-top: 6px;
       padding: 8px 10px;
@@ -55,6 +56,10 @@
   </label>
   <label>Excluded File Extensions (comma-separated)
     <input type="text" id="excludedExts" />
+  </label>
+  <label class="inline">
+    <input type="checkbox" id="mediaSnifferEnabled" />
+    <span>Enable In-Page Media Stream Sniffer (.m3u8 / .mpd / .mp4)</span>
   </label>
   <div class="row">
     <button id="save">Save Settings</button>

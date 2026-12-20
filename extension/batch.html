@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>SpeedForge Batch Link Grabber</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      max-width: 860px;
+      margin: 28px auto;
+      padding: 0 18px 32px;
+    }
+    h1 { font-size: 20px; margin: 0 0 6px; }
+    .sub { font-size: 13px; color: #94a3b8; margin-bottom: 14px; }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    input[type="text"] {
+      flex: 1;
+      min-width: 220px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #f8fafc;
+    }
+    button {
+      padding: 7px 12px;
+      border-radius: 6px;
+      border: none;
+      cursor: pointer;
+      background: #334155;
+      color: #f8fafc;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    button.primary { background: #22c55e; color: #052e16; }
+    .list {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      max-height: 440px;
+      overflow-y: auto;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      border-bottom: 1px solid rgba(51, 65, 85, 0.5);
+      font-size: 12px;
+    }
+    .url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .status { margin-top: 12px; font-size: 13px; color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <h1>Batch Link Grabber — SpeedForge</h1>
+  <div id="pageMeta" class="sub">Scanning page links...</div>
+
+  <div class="bar">
+    <button data-preset="all">All</button>
+    <button data-preset="archives">Archives (.zip/.7z/.rar)</button>
+    <button data-preset="videos">Videos (.mp4/.mkv/.m3u8)</button>
+    <button data-preset="installers">ISOs &amp; Installers</button>
+    <button data-preset="docs">PDFs</button>
+    <input type="text" id="filterInput" placeholder="Filter substring (e.g. win64, .zip)..." />
+  </div>
+
+  <div class="bar">
+    <button id="grantBtn" style="display:none;background:#38bdf8;color:#082f49;">Allow Page Script &amp; Scan</button>
+    <button id="selectAllBtn">Select Visible</button>
+    <button id="selectNoneBtn">Clear Selection</button>
+    <button id="queueBtn" class="primary">Queue Selected to SpeedForge</button>
+  </div>
+
+  <div id="linksBox" class="list"></div>
+  <div id="statusMsg" class="status"></div>
+
+  <script src="batch.js"></script>
+</body>
+</html>

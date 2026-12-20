@@ -1,6 +1,6 @@
 #define MyAppName "SpeedForge"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.2.0"
 #endif
 #define MyAppPublisher "nycure"
 #define MyAppURL "https://github.com/nycure/SpeedForge"
@@ -36,7 +36,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "addtopath"; Description: "Add SpeedForge CLI to user PATH"; GroupDescription: "Integration:"
 Name: "autostart"; Description: "Launch SpeedForge Tray Daemon on Windows sign-in"; GroupDescription: "Integration:"; Flags: unchecked
-Name: "nativehost"; Description: "Register Chrome & Edge Native Messaging host (com.dualdl.host)"; GroupDescription: "Integration:"
+Name: "nativehost"; Description: "Register Chrome, Edge & Firefox Native Messaging host (com.dualdl.host)"; GroupDescription: "Integration:"
 
 [Files]
 Source: "..\dist\SpeedForge\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -48,7 +48,7 @@ Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppGuiExeName}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SpeedForge"; ValueData: """{app}\{#MyAppGuiExeName}"" --tray"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SpeedForge"; ValueData: """{app}\{#MyAppGuiExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: NeedsAddPath(ExpandConstant('{app}')); Tasks: addtopath
 
 [Run]

@@ -6,11 +6,14 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 import urllib.error
+from urllib.parse import urlparse
 import urllib.request
 
-from .models import APP_VERSION, GITHUB_REPO, DownloadError
-from .storage import compute_sha256
+from .models import APP_VERSION, GITHUB_REPO, DownloadError, InterfaceInfo
+from .storage import compute_sha256, safe_unlink, sanitize_filename
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,7 @@ class UpdateInfo:
     asset_name: str | None = None
     expected_sha256: str | None = None
     notes: str = ""
+    sha_asset_url: str | None = None
 
 
 def parse_semver(version: str) -> tuple[int, ...]:
@@ -52,7 +56,8 @@ def parse_release_payload(payload: dict, current_version: str = APP_VERSION) -> 
 
     asset_url: str | None = None
     asset_name: str | None = None
-    sha_asset_url: str | None = None
+    sha_urls: dict[str, str] = {}
+    checksums_url: str | None = None
     found_primary_setup = False
     for asset in payload.get("assets") or []:
         if not isinstance(asset, dict):
@@ -61,7 +66,9 @@ def parse_release_payload(payload: dict, current_version: str = APP_VERSION) -> 
         dl_url = str(asset.get("browser_download_url") or "")
         low = name.lower()
         if low.endswith(".sha256") and dl_url:
-            sha_asset_url = dl_url
+            sha_urls[low] = dl_url
+        elif low == "sha256sums.txt" and dl_url:
+            checksums_url = dl_url
         elif low.endswith((".exe", ".msi", ".zip")) and "setup" in low and dl_url:
             if "companion" not in low:
                 asset_url = dl_url
@@ -74,13 +81,17 @@ def parse_release_payload(payload: dict, current_version: str = APP_VERSION) -> 
             asset_url = dl_url
             asset_name = name
 
+    sha_asset_url: str | None = None
+    if asset_name:
+        sha_asset_url = sha_urls.get(f"{asset_name.lower()}.sha256") or checksums_url
+    if sha_asset_url is None and sha_urls:
+        sha_asset_url = next(iter(sha_urls.values()))
+
     expected_sha256: str | None = None
     # Check release notes for inline SHA256 if no sidecar or parse sidecar when checking live
     m = re.search(r"\b([a-fA-F0-9]{64})\b", notes)
     if m:
         expected_sha256 = m.group(1).lower()
-    if sha_asset_url and expected_sha256 is None:
-        expected_sha256 = None  # Resolved lazily if downloading update
 
     return UpdateInfo(
         current_version=current_version,
@@ -91,6 +102,7 @@ def parse_release_payload(payload: dict, current_version: str = APP_VERSION) -> 
         asset_name=asset_name,
         expected_sha256=expected_sha256,
         notes=notes[:600],
+        sha_asset_url=sha_asset_url,
     )
 
 
@@ -139,3 +151,104 @@ async def check_for_updates(
 def verify_update_sha256(file_path: Path, expected_sha256: str) -> bool:
     actual = compute_sha256(file_path)
     return actual.lower() == expected_sha256.strip().lower()
+
+
+def parse_sha256_sidecar_text(text: str, asset_name: str | None = None) -> str | None:
+    """Extract a 64-hex SHA-256 digest from a .sha256 or SHA256SUMS.txt payload."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    if asset_name:
+        low_target = asset_name.lower()
+        for line in lines:
+            if low_target in line.lower():
+                m = re.search(r"\b([a-fA-F0-9]{64})\b", line)
+                if m:
+                    return m.group(1).lower()
+    if len(lines) <= 2 or not asset_name:
+        m = re.search(r"\b([a-fA-F0-9]{64})\b", text or "")
+        if m:
+            return m.group(1).lower()
+    return None
+
+
+def fetch_sidecar_sha256_sync(
+    sha_url: str,
+    *,
+    asset_name: str | None = None,
+    timeout_sec: float = 8.0,
+) -> str | None:
+    req = urllib.request.Request(
+        sha_url,
+        headers={"User-Agent": f"SpeedForge/{APP_VERSION}"},
+    )
+    host = (urlparse(sha_url).hostname or "").lower()
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        if host in ("127.0.0.1", "localhost", "::1")
+        else urllib.request.build_opener()
+    )
+    try:
+        with opener.open(req, timeout=timeout_sec) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except (OSError, urllib.error.URLError):
+        return None
+    return parse_sha256_sidecar_text(raw, asset_name=asset_name)
+
+
+async def resolve_update_sha256(info: UpdateInfo, *, timeout_sec: float = 8.0) -> str | None:
+    if info.expected_sha256:
+        return info.expected_sha256.strip().lower()
+    if not info.sha_asset_url:
+        return None
+    return await asyncio.to_thread(
+        fetch_sidecar_sha256_sync,
+        info.sha_asset_url,
+        asset_name=info.asset_name,
+        timeout_sec=timeout_sec,
+    )
+
+
+async def download_and_verify_update(
+    info: UpdateInfo,
+    dest_dir: Path,
+    candidates: list[InterfaceInfo],
+    *,
+    expected_sha256: str | None = None,
+    reporter=None,
+    progress_callback=None,
+    timeout_sec: float = 15.0,
+) -> Path:
+    """Download the release installer via SpeedForge and verify its SHA-256 digest."""
+    if not info.asset_url:
+        raise DownloadError("No downloadable installer asset found for this release.")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target_name = sanitize_filename(info.asset_name or f"SpeedForge-Setup-{info.latest_version}-win64.exe")
+    out_path = (dest_dir / target_name).resolve()
+
+    resolved_sha = (expected_sha256 or await resolve_update_sha256(info, timeout_sec=timeout_sec) or "").strip().lower() or None
+
+    from .engine import download_file
+
+    final_path = await download_file(
+        url=info.asset_url,
+        output=str(out_path),
+        candidates=candidates,
+        overwrite=True,
+        expected_sha256=resolved_sha,
+        reporter=reporter,
+        progress_callback=progress_callback,
+        quiet=reporter is None,
+    )
+    if resolved_sha and not verify_update_sha256(final_path, resolved_sha):
+        safe_unlink(final_path)
+        raise DownloadError(f"Update installer SHA-256 verification failed for {final_path.name}")
+    return final_path
+
+
+def launch_installer(installer_path: Path, *, dry_run: bool = False) -> list[str]:
+    """Launch a downloaded Windows setup installer cleanly."""
+    if not installer_path.exists():
+        raise DownloadError(f"Installer file not found: {installer_path}")
+    cmd = [str(installer_path)]
+    if not dry_run and sys.platform == "win32":
+        subprocess.Popen(cmd)
+    return cmd

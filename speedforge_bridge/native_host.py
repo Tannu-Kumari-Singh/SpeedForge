@@ -19,6 +19,7 @@ from .server import DEFAULT_SERVER_PORT, load_or_create_server_token
 NATIVE_HOST_NAME = "com.dualdl.host"
 DEFAULT_STATE_DIR = Path.home() / ".dual_dl"
 DEFAULT_EDGE_EXTENSION_ID = "kleflgkjpejdnlpfolgieaendghjpncf"
+DEFAULT_FIREFOX_EXTENSION_ID = "speedforge@nycure.github.io"
 
 
 def read_native_message(stream=None) -> dict | None:
@@ -219,10 +220,28 @@ def build_native_host_manifests(
     return chrome_manifest, edge_manifest
 
 
+def build_firefox_native_host_manifest(
+    launcher_path: Path,
+    firefox_extension_ids: list[str] | None = None,
+) -> dict:
+    """Build Native Messaging manifest in Firefox's `allowed_extensions` schema."""
+    allowed = [fid.strip() for fid in (firefox_extension_ids or []) if fid.strip()]
+    if DEFAULT_FIREFOX_EXTENSION_ID not in allowed:
+        allowed.append(DEFAULT_FIREFOX_EXTENSION_ID)
+    return {
+        "name": NATIVE_HOST_NAME,
+        "description": "SpeedForge / DualDL Native Messaging Host",
+        "path": str(launcher_path),
+        "type": "stdio",
+        "allowed_extensions": allowed,
+    }
+
+
 def install_native_host(
     *,
     state_dir: Path = DEFAULT_STATE_DIR,
     extension_ids: list[str] | None = None,
+    firefox_extension_ids: list[str] | None = None,
     script_path: Path | None = None,
     register_windows_registry: bool = True,
     owner: str | None = None,
@@ -245,10 +264,13 @@ def install_native_host(
     save_meta_atomic(state_dir / "native_host_owners.json", owners)
 
     chrome_data, edge_data = build_native_host_manifests(launcher_path, extension_ids)
+    firefox_data = build_firefox_native_host_manifest(launcher_path, firefox_extension_ids)
     chrome_json = state_dir / f"{NATIVE_HOST_NAME}.chrome.json"
     edge_json = state_dir / f"{NATIVE_HOST_NAME}.edge.json"
+    firefox_json = state_dir / f"{NATIVE_HOST_NAME}.firefox.json"
     save_meta_atomic(chrome_json, chrome_data)
     save_meta_atomic(edge_json, edge_data)
+    save_meta_atomic(firefox_json, firefox_data)
 
     if register_windows_registry and sys.platform == "win32":
         import winreg
@@ -256,6 +278,7 @@ def install_native_host(
         reg_targets = [
             (rf"Software\Google\Chrome\NativeMessagingHosts\{NATIVE_HOST_NAME}", chrome_json),
             (rf"Software\Microsoft\Edge\NativeMessagingHosts\{NATIVE_HOST_NAME}", edge_json),
+            (rf"Software\Mozilla\NativeMessagingHosts\{NATIVE_HOST_NAME}", firefox_json),
         ]
         for subkey, manifest_file in reg_targets:
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, subkey) as key:
@@ -265,6 +288,7 @@ def install_native_host(
         "launcher": launcher_path,
         "chrome_manifest": chrome_json,
         "edge_manifest": edge_json,
+        "firefox_manifest": firefox_json,
     }
 
 
@@ -298,6 +322,7 @@ def uninstall_native_host(
         for subkey in (
             rf"Software\Google\Chrome\NativeMessagingHosts\{NATIVE_HOST_NAME}",
             rf"Software\Microsoft\Edge\NativeMessagingHosts\{NATIVE_HOST_NAME}",
+            rf"Software\Mozilla\NativeMessagingHosts\{NATIVE_HOST_NAME}",
         ):
             with contextlib.suppress(FileNotFoundError, OSError):
                 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, subkey)
@@ -306,6 +331,7 @@ def uninstall_native_host(
         "speedforge_native_host.bat",
         f"{NATIVE_HOST_NAME}.chrome.json",
         f"{NATIVE_HOST_NAME}.edge.json",
+        f"{NATIVE_HOST_NAME}.firefox.json",
         "native_host_owners.json",
     ):
         with contextlib.suppress(OSError):

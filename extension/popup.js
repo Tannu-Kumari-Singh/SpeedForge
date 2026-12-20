@@ -3,10 +3,16 @@ const DEFAULT_SETTINGS = {
   enabled: true,
   port: 9742,
   token: "",
-  companionMode: "full"
+  companionMode: "full",
+  mediaSnifferEnabled: false,
+  streamQuality: "best",
+  disabledInterfaces: []
 };
 
 let manualBoxExpanded = false;
+let currentActiveTabId = null;
+let currentActiveTabTitle = "";
+let currentActiveTabUrl = "";
 
 function escHtml(val) {
   return String(val ?? "")
@@ -77,18 +83,129 @@ function openSetupTab() {
   chrome.tabs.create({ url: chrome.runtime.getURL("setup.html") });
 }
 
-function showOfflineState(hasToken) {
-  const companionSetup = document.getElementById("companionSetup");
-  const tokenSetup = document.getElementById("tokenSetup");
-  const addBar = document.getElementById("addBar");
-  const toolbarRow = document.getElementById("toolbarRow");
-  const openDash = document.getElementById("openDash");
+function getSelectedInterfacesPayload(ifaces, settings) {
+  const disabled = new Set((settings.disabledInterfaces || []).map((x) => x.toLowerCase()));
+  if (!disabled.size || !ifaces.length) return undefined;
+  const chosen = ifaces.map((i) => i.name).filter((n) => !disabled.has(n.toLowerCase()));
+  return chosen.length && chosen.length < ifaces.length ? chosen : undefined;
+}
 
-  companionSetup.style.display = "block";
-  tokenSetup.style.display = manualBoxExpanded || hasToken ? "block" : "none";
-  addBar.style.display = "none";
-  toolbarRow.style.display = "none";
-  openDash.style.display = "none";
+function showOfflineState(hasToken) {
+  document.getElementById("companionSetup").style.display = "block";
+  document.getElementById("tokenSetup").style.display =
+    manualBoxExpanded || hasToken ? "block" : "none";
+  document.getElementById("addBar").style.display = "none";
+  document.getElementById("toolbarRow").style.display = "none";
+  document.getElementById("openDash").style.display = "none";
+  document.getElementById("mediaCard").style.display = "none";
+}
+
+async function refreshTabMedia(settings) {
+  const card = document.getElementById("mediaCard");
+  const enableBtn = document.getElementById("enableSnifferBtn");
+  const listEl = document.getElementById("mediaList");
+  card.style.display = "block";
+
+  let hasPerm = false;
+  if (chrome.permissions?.contains) {
+    try {
+      hasPerm = await chrome.permissions.contains({ permissions: ["webRequest"] });
+    } catch {}
+  }
+
+  if (!hasPerm || !settings.mediaSnifferEnabled) {
+    enableBtn.style.display = "inline-block";
+    listEl.innerHTML =
+      '<div style="font-size:11px;color:var(--muted);">Enable Media Sniffer to detect MP4 / HLS / DASH streams on this tab, or grab all page links.</div>';
+    return;
+  }
+
+  enableBtn.style.display = "none";
+  if (!currentActiveTabId) {
+    listEl.innerHTML = '<div style="font-size:11px;color:var(--muted);">No active tab.</div>';
+    return;
+  }
+
+  try {
+    const res = await chrome.runtime.sendMessage({
+      cmd: "get_tab_media",
+      tabId: currentActiveTabId
+    });
+    const items = res?.items || [];
+    if (!items.length) {
+      listEl.innerHTML =
+        '<div style="font-size:11px;color:var(--muted);">Sniffer active — play a video on this tab to capture streams.</div>';
+      return;
+    }
+    listEl.innerHTML = "";
+    for (const item of items.slice(0, 6)) {
+      const row = document.createElement("div");
+      row.className = "media-item";
+      const lbl = document.createElement("div");
+      lbl.className = "media-label";
+      lbl.title = item.url;
+      lbl.innerHTML = `<span style="color:var(--amber);">[${escHtml(item.kind)}]</span> ${escHtml(item.label)}`;
+      const dlBtn = document.createElement("button");
+      dlBtn.className = "primary";
+      dlBtn.textContent = "Download";
+      dlBtn.onclick = async () => {
+        const s = await getSettings();
+        const ifRes = await apiCall(s, "/api/interfaces").catch(() => ({ interfaces: [] }));
+        await apiCall(s, "/api/downloads", "POST", {
+          url: item.url,
+          referer: currentActiveTabUrl || undefined,
+          source: "sniffer",
+          stream_quality: s.streamQuality || "best",
+          allowed_interfaces: getSelectedInterfacesPayload(ifRes.interfaces || [], s),
+          auto_start: true
+        });
+        refresh();
+      };
+      row.appendChild(lbl);
+      row.appendChild(dlBtn);
+      listEl.appendChild(row);
+    }
+  } catch {
+    listEl.innerHTML = "";
+  }
+}
+
+function renderAdapters(ifacesBox, ifaces, settings) {
+  ifacesBox.innerHTML = "";
+  if (!ifaces.length) {
+    ifacesBox.textContent = "No active adapters detected";
+    return;
+  }
+  const disabled = new Set((settings.disabledInterfaces || []).map((x) => x.toLowerCase()));
+  for (const iface of ifaces) {
+    const label = document.createElement("label");
+    label.className = "iface-pill";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = !disabled.has(iface.name.toLowerCase());
+    cb.onchange = async () => {
+      const latest = await getSettings();
+      const nextDisabled = new Set((latest.disabledInterfaces || []).map((x) => x.toLowerCase()));
+      if (cb.checked) {
+        nextDisabled.delete(iface.name.toLowerCase());
+      } else {
+        const remainingOn = ifaces.filter(
+          (i) => i.name.toLowerCase() !== iface.name.toLowerCase() && !nextDisabled.has(i.name.toLowerCase())
+        );
+        if (!remainingOn.length) {
+          cb.checked = true;
+          return;
+        }
+        nextDisabled.add(iface.name.toLowerCase());
+      }
+      await chrome.storage.local.set({ disabledInterfaces: Array.from(nextDisabled) });
+    };
+    const span = document.createElement("span");
+    span.textContent = `${iface.name} (${iface.ip})`;
+    label.appendChild(cb);
+    label.appendChild(span);
+    ifacesBox.appendChild(label);
+  }
 }
 
 async function refresh() {
@@ -104,6 +221,18 @@ async function refresh() {
   const speedTotal = document.getElementById("speedTotal");
 
   document.getElementById("toggleEnabled").checked = Boolean(settings.enabled);
+  document.getElementById("qualitySelect").value = settings.streamQuality || "best";
+
+  if (chrome.tabs?.query && currentActiveTabId === null) {
+    try {
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tabs[0]) {
+        currentActiveTabId = tabs[0].id;
+        currentActiveTabTitle = tabs[0].title || "";
+        currentActiveTabUrl = tabs[0].url || "";
+      }
+    } catch {}
+  }
 
   let healthy = false;
   try {
@@ -162,18 +291,20 @@ async function refresh() {
       });
     };
 
+    const hint = document.getElementById("saveDirHint");
     if (cfgRes?.settings?.default_download_dir) {
       const folder = cfgRes.settings.default_download_dir;
-      const shortFolder = folder.length > 36 ? "..." + folder.slice(-33) : folder;
-      const hint = document.getElementById("saveDirHint");
-      hint.textContent = `Save to: ${shortFolder}`;
+      const shortFolder = folder.length > 32 ? "..." + folder.slice(-29) : folder;
+      const schedTag = cfgRes.settings.schedule_enabled
+        ? ` • Night: ${cfgRes.settings.schedule_window}`
+        : "";
+      hint.textContent = `Save to: ${shortFolder}${schedTag}`;
       hint.title = folder;
     }
 
     const ifaces = ifRes.interfaces || [];
-    ifacesBox.textContent = ifaces.length
-      ? "Adapters: " + ifaces.map((i) => `${i.name} (${i.ip})`).join(" + ")
-      : "No active adapters detected";
+    renderAdapters(ifacesBox, ifaces, settings);
+    await refreshTabMedia(settings);
 
     const jobs = dlRes.jobs || [];
     const totalBps = jobs
@@ -183,7 +314,7 @@ async function refresh() {
 
     if (!jobs.length) {
       jobsList.innerHTML =
-        '<div class="empty">No downloads yet. Paste a URL above or click a download link in Edge.</div>';
+        '<div class="empty">No downloads yet. Paste a URL above or click a download link in your browser.</div>';
       return;
     }
 
@@ -230,7 +361,12 @@ async function refresh() {
           apiCall(settings, `/api/downloads/${job.id}/confirm`, "POST", { start_now: true })
         );
       }
-      if (job.status === "downloading" || job.status === "queued") {
+      if (job.status === "waiting_schedule") {
+        addBtn("Start Now", () =>
+          apiCall(settings, `/api/downloads/${job.id}/resume`, "POST")
+        );
+      }
+      if (job.status === "downloading" || job.status === "queued" || job.status === "waiting_schedule") {
         addBtn("Pause", () => apiCall(settings, `/api/downloads/${job.id}/pause`, "POST"));
       }
       if (job.status === "paused" || job.status === "failed") {
@@ -245,7 +381,8 @@ async function refresh() {
         job.status === "downloading" ||
         job.status === "queued" ||
         job.status === "paused" ||
-        job.status === "awaiting_save"
+        job.status === "awaiting_save" ||
+        job.status === "waiting_schedule"
       ) {
         addBtn("Cancel", () => apiCall(settings, `/api/downloads/${job.id}/cancel`, "POST"));
       } else {
@@ -265,6 +402,10 @@ async function refresh() {
 
 document.getElementById("toggleEnabled").addEventListener("change", async (e) => {
   await chrome.storage.local.set({ enabled: e.target.checked });
+});
+
+document.getElementById("qualitySelect").addEventListener("change", async (e) => {
+  await chrome.storage.local.set({ streamQuality: e.target.value });
 });
 
 document.getElementById("openSetupBtn").addEventListener("click", openSetupTab);
@@ -290,9 +431,12 @@ document.getElementById("quickAddBtn").addEventListener("click", async () => {
   if (!rawUrl) return;
   const settings = await getSettings();
   try {
+    const ifRes = await apiCall(settings, "/api/interfaces").catch(() => ({ interfaces: [] }));
     await apiCall(settings, "/api/downloads", "POST", {
       url: rawUrl,
       source: "extension",
+      stream_quality: settings.streamQuality || "best",
+      allowed_interfaces: getSelectedInterfacesPayload(ifRes.interfaces || [], settings),
       auto_start: true
     });
     inp.value = "";
@@ -302,12 +446,38 @@ document.getElementById("quickAddBtn").addEventListener("click", async () => {
   }
 });
 
+document.getElementById("enableSnifferBtn").addEventListener("click", async () => {
+  let granted = true;
+  if (chrome.permissions?.request) {
+    try {
+      granted = await chrome.permissions.request({ permissions: ["webRequest"] });
+    } catch {
+      granted = false;
+    }
+  }
+  if (granted) {
+    await chrome.storage.local.set({ mediaSnifferEnabled: true });
+    chrome.runtime.sendMessage({ cmd: "enable_sniffer" }).catch(() => {});
+    refresh();
+  }
+});
+
+document.getElementById("grabLinksBtn").addEventListener("click", async () => {
+  if (chrome.permissions?.request) {
+    try {
+      await chrome.permissions.request({ permissions: ["scripting"] });
+    } catch {}
+  }
+  const q = `tabId=${encodeURIComponent(String(currentActiveTabId || ""))}&title=${encodeURIComponent(currentActiveTabTitle)}`;
+  chrome.tabs.create({ url: chrome.runtime.getURL(`batch.html?${q}`) });
+});
+
 document.getElementById("pauseAllBtn").addEventListener("click", async () => {
   const settings = await getSettings();
   try {
     const dlRes = await apiCall(settings, "/api/downloads");
     for (const j of dlRes.jobs || []) {
-      if (j.status === "downloading" || j.status === "queued") {
+      if (j.status === "downloading" || j.status === "queued" || j.status === "waiting_schedule") {
         await apiCall(settings, `/api/downloads/${j.id}/pause`, "POST");
       }
     }

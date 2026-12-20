@@ -3,6 +3,7 @@ const DEFAULTS = {
   port: 9742,
   token: "",
   minSizeMb: 2,
+  mediaSnifferEnabled: false,
   excludedDomains: ["localhost", "127.0.0.1"],
   excludedExts: ["html", "htm", "crx", "xpi", "txt", "svg"]
 };
@@ -12,6 +13,7 @@ async function load() {
   document.getElementById("port").value = s.port;
   document.getElementById("token").value = s.token;
   document.getElementById("minSizeMb").value = s.minSizeMb;
+  document.getElementById("mediaSnifferEnabled").checked = Boolean(s.mediaSnifferEnabled);
   document.getElementById("excludedDomains").value = (s.excludedDomains || []).join(", ");
   document.getElementById("excludedExts").value = (s.excludedExts || []).join(", ");
 }
@@ -20,11 +22,32 @@ document.getElementById("save").addEventListener("click", async () => {
   const port = Number(document.getElementById("port").value) || 9742;
   const token = document.getElementById("token").value.trim();
   const minSizeMb = Number(document.getElementById("minSizeMb").value) || 0;
+  let mediaSnifferEnabled = document.getElementById("mediaSnifferEnabled").checked;
+  if (mediaSnifferEnabled && chrome.permissions?.request) {
+    try {
+      const ok = await chrome.permissions.request({ permissions: ["webRequest"] });
+      if (!ok) {
+        mediaSnifferEnabled = false;
+        document.getElementById("mediaSnifferEnabled").checked = false;
+      } else {
+        chrome.runtime.sendMessage({ cmd: "enable_sniffer" }).catch(() => {});
+      }
+    } catch {
+      mediaSnifferEnabled = false;
+    }
+  }
   const excludedDomains = document.getElementById("excludedDomains").value
     .split(",").map((x) => x.trim()).filter(Boolean);
   const excludedExts = document.getElementById("excludedExts").value
     .split(",").map((x) => x.trim().replace(/^\./, "")).filter(Boolean);
-  await chrome.storage.local.set({ port, token, minSizeMb, excludedDomains, excludedExts });
+  await chrome.storage.local.set({
+    port,
+    token,
+    minSizeMb,
+    mediaSnifferEnabled,
+    excludedDomains,
+    excludedExts
+  });
   const msg = document.getElementById("msg");
   msg.style.color = "#22c55e";
   msg.textContent = "Saved!";

@@ -13,6 +13,7 @@ SpeedForge (including the **Windows Desktop App**, **CLI**, **Extension Companio
   - When you explicitly check for updates (`--check-update`, Check for Updates in the app, or `/api/updates`), SpeedForge queries `https://api.github.com/repos/nycure/SpeedForge/releases/latest` (sending only standard GitHub API `Accept` and `User-Agent: SpeedForge/<version>` headers).
   - On initial extension setup (`setup.html`), clicking **"Download SpeedForge Companion (.exe)"** triggers a standard browser download of `SpeedForgeCompanion-Setup-win64.exe` from GitHub Releases. No background downloads or silent executions ever occur.
 - **Local storage (`~/.dual_dl/` & browser storage):** Queue state, settings (download folder, adapter preferences, excluded domains/extensions), local bearer tokens (`server_token.json`), and Native Messaging configuration stay strictly on your device and are never synced to external servers.
+- **Optional Media Sniffer (`webRequest`) & Batch Link Grabber (`scripting`):** If explicitly enabled by the user, these optional browser permissions inspect only active-tab media stream URLs (`.m3u8`/`.mpd`/`.mp4`) or page links (`<a href>`) locally inside your browser so you can queue them to your own `http://127.0.0.1` SpeedForge daemon. No page content is ever sent to any third party.
 
 ## Contact
 - Project repository: https://github.com/nycure/SpeedForge

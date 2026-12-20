@@ -1,0 +1,200 @@
+const PRESETS = {
+  all: null,
+  archives: /\.(?:zip|7z|rar|tar|gz|xz|bz2)(?:$|[?#])/i,
+  videos: /\.(?:mp4|mkv|webm|mov|avi|m3u8|mpd|mp3|flac)(?:$|[?#])/i,
+  installers: /\.(?:exe|msi|iso|img|dmg|apk|deb|rpm)(?:$|[?#])/i,
+  docs: /\.(?:pdf|epub|docx|xlsx|csv)(?:$|[?#])/i
+};
+
+const params = new URLSearchParams(location.search);
+const targetTabId = Number(params.get("tabId")) || null;
+const pageTitle = params.get("title") || "";
+
+let allLinks = [];
+let activePreset = "all";
+const selectedUrls = new Set();
+
+function escHtml(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function getVisibleLinks() {
+  const rx = PRESETS[activePreset];
+  const sub = document.getElementById("filterInput").value.trim().toLowerCase();
+  return allLinks.filter((item) => {
+    if (rx && !rx.test(item.url)) return false;
+    if (sub && !item.url.toLowerCase().includes(sub) && !item.text.toLowerCase().includes(sub)) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function renderList() {
+  const box = document.getElementById("linksBox");
+  const visible = getVisibleLinks();
+  if (!visible.length) {
+    box.innerHTML = '<div class="row" style="color:#94a3b8;">No matching http/https links found.</div>';
+    document.getElementById("queueBtn").textContent = `Queue Selected (${selectedUrls.size})`;
+    return;
+  }
+  box.innerHTML = "";
+  for (const item of visible) {
+    const row = document.createElement("label");
+    row.className = "row";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = selectedUrls.has(item.url);
+    cb.onchange = () => {
+      if (cb.checked) selectedUrls.add(item.url);
+      else selectedUrls.delete(item.url);
+      document.getElementById("queueBtn").textContent = `Queue Selected (${selectedUrls.size})`;
+    };
+    const txt = document.createElement("span");
+    txt.className = "url";
+    txt.title = item.url;
+    txt.innerHTML = `${item.text ? `<strong>${escHtml(item.text)}</strong> — ` : ""}${escHtml(item.url)}`;
+    row.appendChild(cb);
+    row.appendChild(txt);
+    box.appendChild(row);
+  }
+  document.getElementById("queueBtn").textContent = `Queue Selected (${selectedUrls.size})`;
+}
+
+async function scanLinks() {
+  const meta = document.getElementById("pageMeta");
+  const grantBtn = document.getElementById("grantBtn");
+  const msg = document.getElementById("statusMsg");
+  if (!targetTabId) {
+    meta.textContent = "No source tab specified.";
+    return;
+  }
+  meta.textContent = pageTitle ? `Source: ${pageTitle}` : `Tab #${targetTabId}`;
+
+  let hasPerm = false;
+  if (chrome.permissions?.contains) {
+    try {
+      hasPerm = await chrome.permissions.contains({ permissions: ["scripting"] });
+    } catch {}
+  }
+  if (!hasPerm || !chrome.scripting?.executeScript) {
+    grantBtn.style.display = "inline-block";
+    msg.textContent = 'Click "Allow Page Script & Scan" to extract downloadable links from the page.';
+    return;
+  }
+
+  grantBtn.style.display = "none";
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: targetTabId },
+      func: () => {
+        const seen = new Set();
+        const out = [];
+        for (const el of document.querySelectorAll("a[href], video[src], audio[src], source[src]")) {
+          const raw = el.href || el.src || "";
+          if (!/^https?:\/\//i.test(raw) || seen.has(raw)) continue;
+          seen.add(raw);
+          const text = (el.textContent || "").trim().slice(0, 48);
+          out.push({ url: raw, text });
+        }
+        return out;
+      }
+    });
+    allLinks = (results && results[0] && results[0].result) || [];
+    for (const item of allLinks) {
+      if (/\.(?:zip|7z|rar|tar|gz|iso|exe|msi|mp4|mkv|pdf)(?:$|[?#])/i.test(item.url)) {
+        selectedUrls.add(item.url);
+      }
+    }
+    msg.textContent = `Found ${allLinks.length} unique URLs (${selectedUrls.size} pre-selected downloadable files).`;
+    renderList();
+  } catch (err) {
+    msg.textContent = `Could not inspect tab: ${err.message}`;
+  }
+}
+
+document.getElementById("grantBtn").addEventListener("click", async () => {
+  if (chrome.permissions?.request) {
+    const ok = await chrome.permissions.request({ permissions: ["scripting"] });
+    if (ok) scanLinks();
+  }
+});
+
+for (const btn of document.querySelectorAll("button[data-preset]")) {
+  btn.addEventListener("click", () => {
+    activePreset = btn.getAttribute("data-preset") || "all";
+    renderList();
+  });
+}
+
+document.getElementById("filterInput").addEventListener("input", renderList);
+
+document.getElementById("selectAllBtn").addEventListener("click", () => {
+  for (const item of getVisibleLinks()) selectedUrls.add(item.url);
+  renderList();
+});
+
+document.getElementById("selectNoneBtn").addEventListener("click", () => {
+  selectedUrls.clear();
+  renderList();
+});
+
+document.getElementById("queueBtn").addEventListener("click", async () => {
+  const urls = Array.from(selectedUrls);
+  const msg = document.getElementById("statusMsg");
+  if (!urls.length) {
+    msg.textContent = "Select at least one link first.";
+    return;
+  }
+  const s = await chrome.storage.local.get({
+    port: 9742,
+    token: "",
+    streamQuality: "best",
+    disabledInterfaces: []
+  });
+  try {
+    let allowedInterfaces;
+    if ((s.disabledInterfaces || []).length) {
+      const ifResp = await fetch(`http://127.0.0.1:${s.port}/api/interfaces`, {
+        headers: { Authorization: `Bearer ${s.token}` }
+      });
+      if (ifResp.ok) {
+        const ifData = await ifResp.json();
+        const disabled = new Set(s.disabledInterfaces.map((x) => x.toLowerCase()));
+        const chosen = (ifData.interfaces || [])
+          .map((i) => i.name)
+          .filter((n) => !disabled.has(n.toLowerCase()));
+        if (chosen.length && chosen.length < (ifData.interfaces || []).length) {
+          allowedInterfaces = chosen;
+        }
+      }
+    }
+    const resp = await fetch(`http://127.0.0.1:${s.port}/api/downloads/batch`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${s.token}`
+      },
+      body: JSON.stringify({
+        urls,
+        source: "batch",
+        stream_quality: s.streamQuality || "best",
+        allowed_interfaces: allowedInterfaces,
+        auto_start: true
+      })
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    msg.style.color = "#22c55e";
+    msg.textContent = `Queued ${(data.jobs || []).length} download(s) in SpeedForge!`;
+  } catch (err) {
+    msg.style.color = "#ef4444";
+    msg.textContent = `Failed to queue batch: ${err.message}`;
+  }
+});
+
+scanLinks();

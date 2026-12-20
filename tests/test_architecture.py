@@ -136,5 +136,10 @@ def test_companion_entrypoint_and_packaging_are_isolated():
     ext_dir = ROOT / "extension"
     assert (ext_dir / "setup.html").is_file()
     assert (ext_dir / "setup.js").is_file()
+    assert (ext_dir / "batch.html").is_file()
+    assert (ext_dir / "batch.js").is_file()
+    assert (ext_dir / "manifest.firefox.json").is_file()
     popup_js = (ext_dir / "popup.js").read_text(encoding="utf-8")
+    batch_js = (ext_dir / "batch.js").read_text(encoding="utf-8")
     assert "function escHtml" in popup_js
+    assert "function escHtml" in batch_js

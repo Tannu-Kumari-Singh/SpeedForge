@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass, field
+from datetime import datetime
 import hmac
 import json
 import os
@@ -23,7 +24,12 @@ from speedforge_core.engine import download_file
 from speedforge_core.extractors import resolve_media_url
 from speedforge_core.interfaces import detect_interfaces
 from speedforge_core.models import APP_VERSION, DownloadError, InterfaceInfo
-from speedforge_core.post_actions import run_post_actions
+from speedforge_core.post_actions import (
+    execute_power_action,
+    is_ffmpeg_available,
+    run_post_actions,
+    set_windows_autostart,
+)
 from speedforge_core.settings import (
     AppSettings,
     load_settings,
@@ -32,10 +38,26 @@ from speedforge_core.settings import (
     save_settings,
     validate_save_dir,
 )
-from speedforge_core.storage import has_file_extension, safe_unlink, sanitize_filename, save_meta_atomic
+from speedforge_core.storage import (
+    compute_sha256,
+    has_file_extension,
+    safe_unlink,
+    sanitize_filename,
+    save_meta_atomic,
+)
 from speedforge_core.streams import download_stream, is_stream_manifest
-from speedforge_core.torrents import download_torrent, is_torrent_target
-from speedforge_core.updater import check_for_updates
+from speedforge_core.time_schedule import (
+    is_within_schedule,
+    parse_time_window,
+    seconds_until_window_change,
+)
+from speedforge_core.torrents import download_torrent, is_libtorrent_available, is_torrent_target
+from speedforge_core.updater import (
+    check_for_updates,
+    download_and_verify_update,
+    launch_installer,
+    resolve_update_sha256,
+)
 
 DEFAULT_SERVER_PORT = 9742
 
@@ -82,7 +104,7 @@ class DownloadJob:
     url: str
     filename: str
     output_path: str
-    status: str = "queued"  # awaiting_save | queued | downloading | paused | completed | failed | cancelled
+    status: str = "queued"  # awaiting_save | waiting_schedule | queued | downloading | paused | completed | failed | cancelled
     total_size: int | None = None
     completed_bytes: int = 0
     speed_bps: float = 0.0
@@ -97,9 +119,12 @@ class DownloadJob:
     stream_quality: str = "best"
     save_dir: str | None = None
     source: str = "api"
+    allowed_interfaces: list[str] = field(default_factory=list)
+    ignore_schedule: bool = False
     stop_event: asyncio.Event | None = field(default=None, repr=False)
     task: asyncio.Task | None = field(default=None, repr=False)
     cancel_requested: bool = field(default=False, repr=False)
+    pause_for_schedule: bool = field(default=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         pct = (
@@ -128,6 +153,8 @@ class DownloadJob:
             "extract": self.extract,
             "extract_media": self.extract_media,
             "stream_quality": self.stream_quality,
+            "allowed_interfaces": list(self.allowed_interfaces),
+            "ignore_schedule": bool(self.ignore_schedule),
         }
 
     @classmethod
@@ -155,7 +182,22 @@ class DownloadJob:
             stream_quality=str(raw.get("stream_quality") or "best"),
             save_dir=str(raw["save_dir"]) if raw.get("save_dir") else None,
             source=str(raw.get("source") or "api"),
+            allowed_interfaces=[str(x) for x in (raw.get("allowed_interfaces") or []) if str(x).strip()],
+            ignore_schedule=bool(raw.get("ignore_schedule") or False),
         )
+
+
+def filter_job_candidates(
+    candidates: list[InterfaceInfo],
+    allowed_interfaces: list[str] | None,
+) -> list[InterfaceInfo]:
+    """Filter active candidates by selected interface names or IP addresses."""
+    if not allowed_interfaces:
+        return list(candidates)
+    wanted = {str(x).strip().lower() for x in allowed_interfaces if str(x).strip()}
+    if not wanted:
+        return list(candidates)
+    return [c for c in candidates if c.ip.lower() in wanted or c.name.lower() in wanted]
 
 
 def _resolve_dashboard_html() -> Path:
@@ -192,6 +234,8 @@ class DownloadQueueServer:
         confirm_save_handler: Callable[[DownloadJob], None] | None = None,
         show_window_handler: Callable[[], None] | None = None,
         browse_handler: Callable[[str | None], str | None] | None = None,
+        schedule_window_override: str | None = None,
+        now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self.host = host
         self.port = port
@@ -230,7 +274,21 @@ class DownloadQueueServer:
         self._load_queue()
         self._runner: web.AppRunner | None = None
         self._sse_clients: set[asyncio.Queue] = set()
+        self._scheduler_task: asyncio.Task | None = None
+        self._now_fn = now_fn or datetime.now
+        self._scheduled_jobs_ran = False
+        if schedule_window_override:
+            self.settings.schedule_window = parse_time_window(schedule_window_override).raw
+            self.settings.schedule_enabled = True
         self.app = self._build_app()
+
+    def _is_schedule_blocking(self) -> bool:
+        if not self.settings.schedule_enabled:
+            return False
+        try:
+            return not is_within_schedule(self.settings.schedule_window, now=self._now_fn())
+        except DownloadError:
+            return False
 
     def update_settings(
         self,
@@ -240,6 +298,11 @@ class DownloadQueueServer:
         minimize_to_tray_on_close: bool | None = None,
         auto_category_folders: bool | None = None,
         recent_folder: str | None = None,
+        schedule_enabled: bool | None = None,
+        schedule_window: str | None = None,
+        schedule_power_action: str | None = None,
+        start_with_windows: bool | None = None,
+        apply_autostart_registry: bool = True,
     ) -> AppSettings:
         if default_download_dir is not None:
             validated = validate_save_dir(default_download_dir)
@@ -255,7 +318,22 @@ class DownloadQueueServer:
             self.settings.minimize_to_tray_on_close = bool(minimize_to_tray_on_close)
         if auto_category_folders is not None:
             self.settings.auto_category_folders = bool(auto_category_folders)
+        if schedule_window is not None:
+            self.settings.schedule_window = parse_time_window(str(schedule_window)).raw
+        if schedule_enabled is not None:
+            self.settings.schedule_enabled = bool(schedule_enabled)
+        if schedule_power_action is not None:
+            act = str(schedule_power_action).strip().lower()
+            if act not in ("none", "sleep", "shutdown"):
+                raise DownloadError(f"Unsupported schedule power action: {schedule_power_action!r}")
+            self.settings.schedule_power_action = act
+        if start_with_windows is not None:
+            want_auto = bool(start_with_windows)
+            if apply_autostart_registry and sys.platform == "win32":
+                set_windows_autostart(want_auto)
+            self.settings.start_with_windows = want_auto
         save_settings(self.settings, self.state_dir)
+        self._apply_schedule_policy()
         self._broadcast_snapshot()
         return self.settings
 
@@ -378,14 +456,17 @@ class DownloadQueueServer:
         app.router.add_get("/api/interfaces", self._handle_interfaces)
         app.router.add_get("/api/downloads", self._handle_list_downloads)
         app.router.add_post("/api/downloads", self._handle_add_download)
+        app.router.add_post("/api/downloads/batch", self._handle_add_batch_downloads)
         app.router.add_post("/api/downloads/{id}/confirm", self._handle_confirm)
         app.router.add_post("/api/downloads/{id}/pause", self._handle_pause)
         app.router.add_post("/api/downloads/{id}/resume", self._handle_resume)
         app.router.add_post("/api/downloads/{id}/cancel", self._handle_cancel)
         app.router.add_post("/api/downloads/{id}/open-folder", self._handle_open_folder)
+        app.router.add_post("/api/downloads/{id}/sha256", self._handle_compute_sha256)
         app.router.add_delete("/api/downloads/{id}", self._handle_delete)
         app.router.add_get("/api/events", self._handle_events)
         app.router.add_get("/api/updates", self._handle_updates)
+        app.router.add_post("/api/updates/install", self._handle_install_update)
         app.router.add_get("/api/settings", self._handle_get_settings)
         app.router.add_post("/api/settings", self._handle_update_settings)
         app.router.add_post("/api/browse-folder", self._handle_browse_folder)
@@ -404,6 +485,7 @@ class DownloadQueueServer:
     async def _handle_updates(self, request: web.Request) -> web.Response:
         try:
             info = await check_for_updates(current_version=APP_VERSION)
+            resolved_sha = await resolve_update_sha256(info)
             return web.json_response(
                 {
                     "current_version": info.current_version,
@@ -412,15 +494,58 @@ class DownloadQueueServer:
                     "release_url": info.release_url,
                     "asset_url": info.asset_url,
                     "asset_name": info.asset_name,
-                    "expected_sha256": info.expected_sha256,
+                    "expected_sha256": resolved_sha,
+                    "sha_asset_url": info.sha_asset_url,
                     "notes": info.notes,
                 }
             )
         except Exception as exc:
             return web.json_response({"error": str(exc)}, status=502)
 
+    async def _handle_install_update(self, request: web.Request) -> web.Response:
+        auto_launch = True
+        with contextlib.suppress(Exception):
+            body = await request.json()
+            if isinstance(body, dict) and "auto_launch" in body:
+                auto_launch = bool(body["auto_launch"])
+        try:
+            info = await check_for_updates(current_version=APP_VERSION)
+            if not info.update_available:
+                return web.json_response(
+                    {"ok": True, "update_available": False, "current_version": APP_VERSION}
+                )
+            candidates = self._get_candidates()
+            if not candidates:
+                return web.json_response({"error": "No active network interfaces"}, status=503)
+            dl_path = await download_and_verify_update(info, self.download_dir, candidates)
+            if auto_launch:
+                launch_installer(dl_path)
+            return web.json_response(
+                {
+                    "ok": True,
+                    "update_available": True,
+                    "latest_version": info.latest_version,
+                    "installer_path": str(dl_path),
+                    "launched": auto_launch,
+                }
+            )
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=502)
+
     async def _handle_health(self, request: web.Request) -> web.Response:
-        return web.json_response({"ok": True, "version": 1, "port": self.port})
+        return web.json_response(
+            {
+                "ok": True,
+                "version": 1,
+                "app_version": APP_VERSION,
+                "port": self.port,
+                "torrents_ready": is_libtorrent_available(),
+                "ffmpeg_ready": is_ffmpeg_available(),
+                "schedule_enabled": self.settings.schedule_enabled,
+                "schedule_window": self.settings.schedule_window,
+                "schedule_active": not self._is_schedule_blocking(),
+            }
+        )
 
     async def _handle_interfaces(self, request: web.Request) -> web.Response:
         ifaces = self._get_candidates()
@@ -443,23 +568,15 @@ class DownloadQueueServer:
         ordered = sorted(self.jobs.values(), key=lambda j: j.created_at, reverse=True)
         return web.json_response({"jobs": [j.to_dict() for j in ordered]})
 
-    async def _handle_add_download(self, request: web.Request) -> web.Response:
-        try:
-            body = await request.json()
-        except Exception:
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
-        if not isinstance(body, dict) or not body.get("url"):
-            return web.json_response({"error": "Field 'url' is required"}, status=400)
-
-        raw_url = str(body["url"]).strip()
+    def _build_job_from_dict(self, body: dict[str, Any]) -> tuple[DownloadJob, bool]:
+        raw_url = str(body.get("url") or "").strip()
+        if not raw_url:
+            raise DownloadError("Field 'url' is required")
         parsed = urlparse(raw_url)
         if not is_torrent_target(raw_url) and (
             parsed.scheme.lower() not in ("http", "https") or not parsed.netloc
         ):
-            return web.json_response(
-                {"error": "Only http://, https://, magnet:?, or .torrent URLs are allowed"},
-                status=400,
-            )
+            raise DownloadError("Only http://, https://, magnet:?, or .torrent URLs are allowed")
 
         headers: dict[str, str] = {}
         if isinstance(body.get("headers"), dict):
@@ -480,12 +597,9 @@ class DownloadQueueServer:
         raw_save_dir = body.get("save_dir")
         resolved_save_dir: str | None = None
         if raw_save_dir is not None and str(raw_save_dir).strip():
-            try:
-                validated_dir = validate_save_dir(str(raw_save_dir))
-                resolved_save_dir = str(validated_dir)
-                self.update_settings(recent_folder=resolved_save_dir)
-            except DownloadError as exc:
-                return web.json_response({"error": str(exc)}, status=400)
+            validated_dir = validate_save_dir(str(raw_save_dir))
+            resolved_save_dir = str(validated_dir)
+            self.update_settings(recent_folder=resolved_save_dir)
 
         target_base = resolved_save_dir or str(self.download_dir)
         if extract_media and not body.get("filename"):
@@ -511,6 +625,23 @@ class DownloadQueueServer:
             except (TypeError, ValueError):
                 workers = None
 
+        raw_allowed = body.get("allowed_interfaces")
+        allowed_interfaces: list[str] = []
+        if isinstance(raw_allowed, list):
+            allowed_interfaces = [str(x).strip() for x in raw_allowed if str(x).strip()]
+
+        ignore_schedule = bool(body.get("ignore_schedule", False))
+        if ask_user:
+            init_status = "awaiting_save"
+        elif auto_start:
+            init_status = (
+                "waiting_schedule"
+                if self._is_schedule_blocking() and not ignore_schedule
+                else "queued"
+            )
+        else:
+            init_status = "paused"
+
         job = DownloadJob(
             id=uuid.uuid4().hex[:12],
             url=raw_url,
@@ -518,22 +649,70 @@ class DownloadQueueServer:
             output_path=out_path,
             save_dir=resolved_save_dir or str(self.download_dir),
             source=str(body.get("source") or ("extension" if headers else "api")),
-            status="awaiting_save" if ask_user else ("queued" if auto_start else "paused"),
+            status=init_status,
             headers=headers,
             mirrors=mirrors,
             workers=workers,
             extract=bool(body.get("extract", False)),
             extract_media=extract_media,
             stream_quality=str(body.get("stream_quality") or body.get("quality") or "best"),
+            allowed_interfaces=allowed_interfaces,
+            ignore_schedule=ignore_schedule,
         )
+        return job, ask_user
+
+    async def _handle_add_download(self, request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "Field 'url' is required"}, status=400)
+        try:
+            job, ask_user = self._build_job_from_dict(body)
+        except DownloadError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
         self.jobs[job.id] = job
         self._save_queue()
         self._broadcast_snapshot()
         if ask_user and self.confirm_save_handler is not None:
             self.confirm_save_handler(job)
-        elif auto_start:
+        elif job.status == "queued":
             self._schedule_pending()
         return web.json_response({"job": job.to_dict()}, status=201)
+
+    async def _handle_add_batch_downloads(self, request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict) or not isinstance(body.get("urls"), list) or not body["urls"]:
+            return web.json_response({"error": "Field 'urls' (non-empty list) is required"}, status=400)
+
+        created: list[DownloadJob] = []
+        base_opts = {
+            k: v
+            for k, v in body.items()
+            if k in ("save_dir", "headers", "cookies", "referer", "user_agent", "workers", "allowed_interfaces", "source", "stream_quality", "ignore_schedule")
+        }
+        base_opts["auto_start"] = bool(body.get("auto_start", True))
+        base_opts["skip_prompt"] = True
+
+        for raw_u in body["urls"][:200]:
+            item = dict(base_opts)
+            item["url"] = str(raw_u).strip()
+            try:
+                job, _ = self._build_job_from_dict(item)
+            except DownloadError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            self.jobs[job.id] = job
+            created.append(job)
+
+        self._save_queue()
+        self._broadcast_snapshot()
+        self._schedule_pending()
+        return web.json_response({"jobs": [j.to_dict() for j in created]}, status=201)
 
     def confirm_job_destination(
         self,
@@ -616,6 +795,16 @@ class DownloadQueueServer:
         except OSError as exc:
             return web.json_response({"error": str(exc)}, status=500)
 
+    async def _handle_compute_sha256(self, request: web.Request) -> web.Response:
+        job = self.jobs.get(request.match_info["id"])
+        if not job:
+            return web.json_response({"error": "Job not found"}, status=404)
+        fp = Path(job.output_path) if job.output_path else None
+        if fp is None or not fp.exists() or not fp.is_file():
+            return web.json_response({"error": "Downloaded file does not exist on disk yet"}, status=400)
+        digest = await asyncio.to_thread(compute_sha256, fp)
+        return web.json_response({"id": job.id, "filename": fp.name, "sha256": digest})
+
     async def _handle_get_settings(self, request: web.Request) -> web.Response:
         return web.json_response({"settings": self.settings.to_dict()})
 
@@ -632,6 +821,10 @@ class DownloadQueueServer:
                 ask_where_to_save=body.get("ask_where_to_save"),
                 minimize_to_tray_on_close=body.get("minimize_to_tray_on_close"),
                 auto_category_folders=body.get("auto_category_folders"),
+                schedule_enabled=body.get("schedule_enabled"),
+                schedule_window=body.get("schedule_window"),
+                schedule_power_action=body.get("schedule_power_action"),
+                start_with_windows=body.get("start_with_windows"),
             )
             return web.json_response({"settings": updated.to_dict()})
         except DownloadError as exc:
@@ -665,10 +858,11 @@ class DownloadQueueServer:
         job = self.jobs.get(request.match_info["id"])
         if not job:
             return web.json_response({"error": "Job not found"}, status=404)
-        if job.status in ("queued", "downloading"):
+        if job.status in ("queued", "waiting_schedule", "downloading"):
+            job.pause_for_schedule = False
             if job.stop_event is not None:
                 job.stop_event.set()
-            if job.status == "queued":
+            if job.status in ("queued", "waiting_schedule"):
                 job.status = "paused"
             self._save_queue()
             self._broadcast_snapshot()
@@ -678,10 +872,13 @@ class DownloadQueueServer:
         job = self.jobs.get(request.match_info["id"])
         if not job:
             return web.json_response({"error": "Job not found"}, status=404)
-        if job.status in ("paused", "failed", "awaiting_save"):
+        if job.status in ("paused", "failed", "awaiting_save", "waiting_schedule"):
+            if job.status == "waiting_schedule":
+                job.ignore_schedule = True
             job.status = "queued"
             job.error = None
             job.cancel_requested = False
+            job.pause_for_schedule = False
             self._save_queue()
             self._broadcast_snapshot()
             self._schedule_pending()
@@ -754,18 +951,76 @@ class DownloadQueueServer:
     def _active_count(self) -> int:
         return sum(1 for j in self.jobs.values() if j.status == "downloading")
 
+    def _apply_schedule_policy(self) -> None:
+        blocking = self._is_schedule_blocking()
+        changed = False
+        if blocking:
+            for job in self.jobs.values():
+                if job.ignore_schedule:
+                    continue
+                if job.status == "queued":
+                    job.status = "waiting_schedule"
+                    changed = True
+                elif job.status == "downloading":
+                    job.pause_for_schedule = True
+                    if job.stop_event is not None:
+                        job.stop_event.set()
+            if changed:
+                self._save_queue()
+                self._broadcast_snapshot()
+            return
+
+        for job in self.jobs.values():
+            if job.status == "waiting_schedule":
+                job.status = "queued"
+                changed = True
+        if changed:
+            self._schedule_pending()
+
+    async def _scheduler_loop(self) -> None:
+        try:
+            while True:
+                delay = 5.0
+                if self.settings.schedule_enabled:
+                    with contextlib.suppress(DownloadError):
+                        delay = min(
+                            max(1.0, seconds_until_window_change(self.settings.schedule_window, now=self._now_fn())),
+                            30.0,
+                        )
+                await asyncio.sleep(delay)
+                self._apply_schedule_policy()
+        except asyncio.CancelledError:
+            return
+
     def _schedule_pending(self) -> None:
+        blocking = self._is_schedule_blocking()
+        if blocking:
+            for job in self.jobs.values():
+                if job.status == "queued" and not job.ignore_schedule:
+                    job.status = "waiting_schedule"
+        else:
+            for job in self.jobs.values():
+                if job.status == "waiting_schedule":
+                    job.status = "queued"
+
         while self._active_count() < self.max_jobs:
             next_job = next(
-                (j for j in sorted(self.jobs.values(), key=lambda x: x.created_at) if j.status == "queued"),
+                (
+                    j
+                    for j in sorted(self.jobs.values(), key=lambda x: x.created_at)
+                    if j.status == "queued" and (not blocking or j.ignore_schedule)
+                ),
                 None,
             )
             if next_job is None:
                 break
             next_job.status = "downloading"
+            next_job.pause_for_schedule = False
             next_job.stop_event = asyncio.Event()
             next_job.error = None
             next_job.task = asyncio.create_task(self._execute_job(next_job))
+            if self.settings.schedule_enabled and not blocking:
+                self._scheduled_jobs_ran = True
         self._save_queue()
         self._broadcast_snapshot()
 
@@ -782,9 +1037,13 @@ class DownloadQueueServer:
             self._broadcast_snapshot()
 
         try:
-            candidates = self._get_candidates()
+            candidates = filter_job_candidates(self._get_candidates(), job.allowed_interfaces)
             if not candidates:
-                raise DownloadError("No active network interfaces available")
+                raise DownloadError(
+                    "No active network interfaces match the selected adapter filter"
+                    if job.allowed_interfaces
+                    else "No active network interfaces available"
+                )
 
             job_dir = Path(job.save_dir) if job.save_dir else self.download_dir
             if is_torrent_target(job.url):
@@ -870,6 +1129,9 @@ class DownloadQueueServer:
             if job.cancel_requested:
                 job.status = "cancelled"
                 self._cleanup_job_sidecars(job)
+            elif job.pause_for_schedule:
+                job.pause_for_schedule = False
+                job.status = "waiting_schedule"
             else:
                 job.status = "paused"
         except Exception as exc:
@@ -882,6 +1144,16 @@ class DownloadQueueServer:
             self._save_queue()
             self._broadcast_snapshot()
             self._schedule_pending()
+            if (
+                self.settings.schedule_enabled
+                and self._scheduled_jobs_ran
+                and self.settings.schedule_power_action != "none"
+                and self._active_count() == 0
+                and not any(j.status in ("queued", "waiting_schedule", "downloading") for j in self.jobs.values())
+            ):
+                self._scheduled_jobs_ran = False
+                with contextlib.suppress(Exception):
+                    execute_power_action(self.settings.schedule_power_action)
 
     async def start(self) -> int:
         self._runner = web.AppRunner(self.app)
@@ -897,10 +1169,17 @@ class DownloadQueueServer:
                 self.state_dir / "server_state.json",
                 {"port": self.port, "host": self.host, "pid": os.getpid()},
             )
+        self._apply_schedule_policy()
         self._schedule_pending()
+        self._scheduler_task = asyncio.create_task(self._scheduler_loop())
         return self.port
 
     async def stop(self) -> None:
+        if self._scheduler_task is not None and not self._scheduler_task.done():
+            self._scheduler_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._scheduler_task
+        self._scheduler_task = None
         for job in self.jobs.values():
             if job.stop_event is not None:
                 job.stop_event.set()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -136,3 +137,83 @@ def run_post_actions(
     if power_action and power_action != "none":
         summary["power_cmd"] = execute_power_action(power_action, dry_run=dry_run_power)
     return summary
+
+
+_WIN_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_WIN_RUN_NAME = "SpeedForge"
+
+
+def is_ffmpeg_available() -> bool:
+    """Return True if ffmpeg executable is discoverable on PATH."""
+    return shutil.which("ffmpeg") is not None
+
+
+def get_ffmpeg_install_command() -> str:
+    return "winget install Gyan.FFmpeg"
+
+
+def get_windows_autostart_command(exe_path: Path | None = None) -> str:
+    """Build Windows startup command launching SpeedForge minimized in tray."""
+    if exe_path is not None:
+        return f'"{exe_path}" --minimized'
+    if getattr(sys, "frozen", False):
+        cur = Path(sys.executable)
+        gui_sib = cur.with_name("SpeedForgeGUI.exe")
+        if gui_sib.exists():
+            return f'"{gui_sib}" --minimized'
+        if cur.name.lower() in ("speedforgegui.exe", "speedforgecompanion.exe"):
+            flag = "--server" if cur.name.lower() == "speedforgecompanion.exe" else "--minimized"
+            return f'"{cur}" {flag}'
+        return f'"{cur}" --tray'
+    root_gui = Path(__file__).resolve().parent.parent / "speedforge_gui.py"
+    return f'"{sys.executable}" "{root_gui}" --minimized'
+
+
+def get_windows_autostart(*, reg_module=None) -> bool:
+    """Check whether SpeedForge startup Run registry entry exists on Windows."""
+    if sys.platform != "win32" and reg_module is None:
+        return False
+    if reg_module is None:
+        import winreg
+
+        reg_module = winreg
+    try:
+        with reg_module.OpenKey(reg_module.HKEY_CURRENT_USER, _WIN_RUN_KEY, 0, reg_module.KEY_READ) as key:
+            val, _ = reg_module.QueryValueEx(key, _WIN_RUN_NAME)
+            return bool(str(val or "").strip())
+    except OSError:
+        return False
+
+
+def set_windows_autostart(
+    enabled: bool,
+    *,
+    command: str | None = None,
+    reg_module=None,
+) -> bool:
+    """Enable or remove SpeedForge auto-start entry in HKCU\\...\\Run."""
+    if sys.platform != "win32" and reg_module is None:
+        return False
+    if reg_module is None:
+        import winreg
+
+        reg_module = winreg
+    try:
+        if enabled:
+            cmd = command or get_windows_autostart_command()
+            with reg_module.CreateKey(reg_module.HKEY_CURRENT_USER, _WIN_RUN_KEY) as key:
+                reg_module.SetValueEx(key, _WIN_RUN_NAME, 0, reg_module.REG_SZ, cmd)
+            return True
+        with reg_module.OpenKey(
+            reg_module.HKEY_CURRENT_USER,
+            _WIN_RUN_KEY,
+            0,
+            reg_module.KEY_SET_VALUE,
+        ) as key:
+            try:
+                reg_module.DeleteValue(key, _WIN_RUN_NAME)
+            except FileNotFoundError:
+                pass
+        return False
+    except OSError as exc:
+        raise DownloadError(f"Failed to update Windows startup setting: {exc}") from exc

@@ -31,8 +31,19 @@ from speedforge_core.models import APP_NAME, APP_VERSION, DownloadError
 from speedforge_core.post_actions import run_post_actions
 from speedforge_core.settings import DEFAULT_STATE_DIR
 from speedforge_core.streams import download_stream, is_stream_manifest
+from speedforge_core.time_schedule import (
+    format_next_transition,
+    is_within_schedule,
+    parse_time_window,
+    seconds_until_window_change,
+)
 from speedforge_core.torrents import download_torrent, is_torrent_target
-from speedforge_core.updater import check_for_updates
+from speedforge_core.updater import (
+    check_for_updates,
+    download_and_verify_update,
+    launch_installer,
+    resolve_update_sha256,
+)
 
 from .reporter import RichProgressReporter, console
 
@@ -322,6 +333,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Open local Web Dashboard automatically when launching --tray",
     )
     parser.add_argument(
+        "--minimized",
+        action="store_true",
+        help="Start Desktop GUI / Tray minimized in the Windows system tray",
+    )
+    parser.add_argument(
+        "--schedule",
+        help="Only download during daily 24h window 'HH:MM-HH:MM' (e.g. '01:00-07:00')",
+    )
+    parser.add_argument(
         "--native-host",
         action="store_true",
         help="Run Chrome/Edge Native Messaging stdio host",
@@ -360,6 +380,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--check-update",
         action="store_true",
         help="Check GitHub Releases for a newer SpeedForge release",
+    )
+    parser.add_argument(
+        "--self-update",
+        action="store_true",
+        help="Download latest verified installer via SpeedForge and launch setup",
+    )
+    parser.add_argument(
+        "--no-launch",
+        action="store_true",
+        help="Used with --self-update: download and verify installer without launching it",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="Verbose diagnostics")
     return parser
@@ -403,7 +433,22 @@ def gui_main() -> int:
     _ensure_stdio_handles()
     if len(sys.argv) <= 1:
         sys.argv = [sys.argv[0], "--tray"]
+    elif sys.argv[1:] == ["--minimized"]:
+        sys.argv = [sys.argv[0], "--tray", "--minimized"]
     return main()
+
+
+async def _wait_for_schedule_window(spec: str) -> None:
+    win = parse_time_window(spec)
+    if win.contains():
+        return
+    nxt = format_next_transition(win.raw)
+    console.print(
+        f"[yellow]Outside schedule window ({win.raw}). Waiting until {nxt} to start...[/yellow]"
+    )
+    while not win.contains():
+        wait_sec = min(max(1.0, win.seconds_until_change()), 30.0)
+        await asyncio.sleep(wait_sec)
 
 
 def main() -> int:
@@ -432,20 +477,51 @@ def main() -> int:
         console.print("[yellow]Native Messaging host registration removed.[/yellow]")
         return 0
 
-    if args.check_update:
+    if args.check_update or args.self_update:
         try:
             info = asyncio.run(check_for_updates(current_version=APP_VERSION))
             console.print(f"[cyan]Installed:[/cyan] v{info.current_version}")
             console.print(f"[cyan]Latest:[/cyan]    v{info.latest_version}")
-            if info.update_available:
-                console.print(f"[bold green]Update available![/bold green] {info.release_url}")
-                if info.asset_url:
-                    console.print(f"Installer: {info.asset_url}")
-            else:
+            if not info.update_available:
                 console.print("[green]SpeedForge is up to date.[/green]")
+                return 0
+            console.print(f"[bold green]Update available![/bold green] {info.release_url}")
+            if info.asset_url:
+                console.print(f"Installer: {info.asset_url}")
+            if args.self_update:
+                dl_dir = Path(args.download_dir).resolve() if args.download_dir else (Path.home() / "Downloads").resolve()
+                ifaces = resolve_requested_interfaces(
+                    args.ips,
+                    args.interfaces,
+                    include_virtual=args.include_virtual,
+                    include_ipv6=args.ipv6,
+                )
+                if not ifaces:
+                    raise DownloadError("No active network interfaces found for update download.")
+                reporter = RichProgressReporter(console)
+                expected_sha = asyncio.run(resolve_update_sha256(info))
+                dl_path = asyncio.run(
+                    download_and_verify_update(
+                        info,
+                        dl_dir,
+                        ifaces,
+                        expected_sha256=expected_sha,
+                        reporter=reporter,
+                    )
+                )
+                console.print(f"[bold green]Verified update saved:[/bold green] {dl_path}")
+                if not args.no_launch:
+                    launch_installer(dl_path)
             return 0
         except DownloadError as exc:
             console.print(f"[red]Update check failed:[/red] {exc}")
+            return 1
+
+    if args.schedule:
+        try:
+            args.schedule = parse_time_window(args.schedule).raw
+        except DownloadError as exc:
+            console.print(f"[red]Error:[/red] {exc}")
             return 1
 
     if args.list_interfaces:
@@ -458,7 +534,7 @@ def main() -> int:
         from speedforge_desktop.tray import SpeedForgeTrayApp
 
         _ensure_stdio_handles()
-        if try_focus_running_instance(port=args.port):
+        if not args.minimized and try_focus_running_instance(port=args.port):
             return 0
         dl_dir = Path(args.download_dir) if args.download_dir else None
         app = SpeedForgeTrayApp(
@@ -469,6 +545,8 @@ def main() -> int:
             auto_scale=not args.no_auto_scale,
             backend=args.backend,
             open_browser=args.open_browser,
+            start_minimized=args.minimized,
+            schedule_window_override=args.schedule,
         )
         app.run()
         return 0
@@ -511,9 +589,13 @@ def main() -> int:
                 candidates_override=candidates_override,
                 manual_ips=bool(args.ips),
                 browse_handler=_desktop_browse,
+                schedule_window_override=args.schedule,
             )
             asyncio.run(run_queue_server(srv, log=console.print))
             return 0
+
+        if args.schedule and not is_within_schedule(args.schedule):
+            asyncio.run(_wait_for_schedule_window(args.schedule))
 
         headers = parse_headers(args.header)
         iface_workers_map = parse_iface_workers(args.iface_workers)

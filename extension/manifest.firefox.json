@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "SpeedForge — Wi-Fi + 5G Download Combiner",
+  "version": "1.2.0",
+  "description": "Combine Wi-Fi and 5G USB tethering speeds natively in Firefox using the lightweight SpeedForge Companion helper.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "speedforge@nycure.github.io",
+      "strict_min_version": "113.0"
+    }
+  },
+  "permissions": [
+    "downloads",
+    "cookies",
+    "contextMenus",
+    "storage",
+    "notifications",
+    "nativeMessaging"
+  ],
+  "optional_permissions": [
+    "webRequest",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "action": {
+    "default_title": "SpeedForge Download Manager",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

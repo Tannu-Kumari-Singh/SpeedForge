@@ -1,4 +1,5 @@
 const NATIVE_HOST_NAME = "com.dualdl.host";
+const MEDIA_URL_RE = /\.(?:m3u8|mpd|mp4|webm|mov|mkv|mp3|m4a)(?:$|[?#])/i;
 
 const DEFAULT_SETTINGS = {
   enabled: true,
@@ -6,9 +7,15 @@ const DEFAULT_SETTINGS = {
   token: "",
   companionMode: "full",
   minSizeMb: 2,
+  mediaSnifferEnabled: false,
+  streamQuality: "best",
+  disabledInterfaces: [],
   excludedDomains: ["localhost", "127.0.0.1"],
   excludedExts: ["html", "htm", "crx", "xpi", "txt", "svg"]
 };
+
+const tabMediaCache = new Map();
+let webRequestHooked = false;
 
 async function getSettings() {
   const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
@@ -103,8 +110,29 @@ function notifyUser(title, message, idPrefix = "sf_info") {
   });
 }
 
-async function sendToDaemon({ url, filename, referer, settings }) {
+async function computeAllowedInterfaces(settings) {
+  const disabled = new Set(
+    (settings.disabledInterfaces || []).map((s) => String(s).toLowerCase())
+  );
+  if (disabled.size === 0) return [];
+  try {
+    const resp = await fetch(`http://127.0.0.1:${settings.port}/api/interfaces`, {
+      headers: { Authorization: `Bearer ${settings.token}` },
+      signal: AbortSignal.timeout(1500)
+    });
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    const allNames = (data.interfaces || []).map((i) => i.name);
+    const active = allNames.filter((n) => !disabled.has(String(n).toLowerCase()));
+    return active.length < allNames.length ? active : [];
+  } catch {
+    return [];
+  }
+}
+
+async function sendToDaemon({ url, filename, referer, settings, streamQuality }) {
   const cookieHeader = await collectCookiesHeader(url);
+  const allowed = await computeAllowedInterfaces(settings);
   const resp = await fetch(`http://127.0.0.1:${settings.port}/api/downloads`, {
     method: "POST",
     headers: {
@@ -118,6 +146,8 @@ async function sendToDaemon({ url, filename, referer, settings }) {
       referer: referer || undefined,
       user_agent: navigator.userAgent,
       source: "extension",
+      stream_quality: streamQuality || settings.streamQuality || "best",
+      allowed_interfaces: allowed.length ? allowed : undefined,
       auto_start: true
     })
   });
@@ -146,6 +176,115 @@ async function resolveReadySettings(allowAutoLaunch = true) {
   return { settings: null, nativeResult: { ok: false, reason: "offline" } };
 }
 
+function updateBadge(tabId, items) {
+  if (!chrome.action?.setBadgeText || tabId < 0) return;
+  const text = items.length ? String(Math.min(items.length, 99)) : "";
+  chrome.action.setBadgeText({ tabId, text });
+  if (text && chrome.action.setBadgeBackgroundColor) {
+    chrome.action.setBadgeBackgroundColor({ tabId, color: "#0ea5e9" });
+  }
+}
+
+function recordMediaItem(tabId, urlStr, kind) {
+  if (!tabId || tabId < 0 || !/^https?:\/\//i.test(urlStr)) return;
+  if (urlStr.startsWith("http://127.0.0.1")) return;
+  const list = tabMediaCache.get(tabId) || [];
+  if (list.some((x) => x.url === urlStr)) return;
+  let label = urlStr.split("?")[0].split("/").pop() || "stream";
+  if (label.length > 48) label = label.slice(-48);
+  const next = [{ url: urlStr, label, kind: kind || "media", detectedAt: Date.now() }, ...list].slice(0, 25);
+  tabMediaCache.set(tabId, next);
+  if (chrome.storage?.session) {
+    chrome.storage.session.set({ [`media_${tabId}`]: next }).catch(() => {});
+  }
+  updateBadge(tabId, next);
+}
+
+function attachWebRequestSniffer() {
+  if (webRequestHooked || !chrome.webRequest?.onBeforeRequest) return;
+  webRequestHooked = true;
+  chrome.webRequest.onBeforeRequest.addListener(
+    async (details) => {
+      if (details.tabId < 0) return;
+      if (!MEDIA_URL_RE.test(details.url)) return;
+      const settings = await getSettings();
+      if (!settings.mediaSnifferEnabled) return;
+      const m = details.url.match(MEDIA_URL_RE);
+      const ext = m ? m[0].replace(/[^a-z0-9]/gi, "").toLowerCase() : "media";
+      recordMediaItem(details.tabId, details.url, ext.toUpperCase());
+    },
+    { urls: ["<all_urls>"] }
+  );
+}
+
+async function initMediaSnifferIfPermitted() {
+  if (!chrome.permissions?.contains) return;
+  try {
+    const has = await chrome.permissions.contains({ permissions: ["webRequest"] });
+    if (has) attachWebRequestSniffer();
+  } catch {}
+}
+
+chrome.permissions?.onAdded?.addListener((perms) => {
+  if (perms?.permissions?.includes("webRequest")) {
+    attachWebRequestSniffer();
+  }
+});
+
+chrome.tabs?.onRemoved?.addListener((tabId) => {
+  tabMediaCache.delete(tabId);
+  if (chrome.storage?.session) {
+    chrome.storage.session.remove(`media_${tabId}`).catch(() => {});
+  }
+});
+
+chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === "loading" && changeInfo.url) {
+    tabMediaCache.delete(tabId);
+    if (chrome.storage?.session) {
+      chrome.storage.session.remove(`media_${tabId}`).catch(() => {});
+    }
+    updateBadge(tabId, []);
+  }
+});
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg || typeof msg !== "object") return false;
+  if (msg.cmd === "get_tab_media") {
+    const tabId = Number(msg.tabId);
+    const cached = tabMediaCache.get(tabId);
+    if (cached) {
+      sendResponse({ items: cached });
+      return false;
+    }
+    if (chrome.storage?.session) {
+      chrome.storage.session
+        .get(`media_${tabId}`)
+        .then((res) => sendResponse({ items: res[`media_${tabId}`] || [] }))
+        .catch(() => sendResponse({ items: [] }));
+      return true;
+    }
+    sendResponse({ items: [] });
+    return false;
+  }
+  if (msg.cmd === "enable_sniffer") {
+    attachWebRequestSniffer();
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (msg.cmd === "clear_tab_media") {
+    const tabId = Number(msg.tabId);
+    tabMediaCache.delete(tabId);
+    if (chrome.storage?.session) {
+      chrome.storage.session.remove(`media_${tabId}`).catch(() => {});
+    }
+    updateBadge(tabId, []);
+    sendResponse({ ok: true });
+    return false;
+  }
+  return false;
+});
+
 chrome.runtime.onInstalled.addListener(async (details) => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
@@ -153,8 +292,14 @@ chrome.runtime.onInstalled.addListener(async (details) => {
       title: "Download with SpeedForge (Wi-Fi + 5G)",
       contexts: ["link", "video", "audio"]
     });
+    chrome.contextMenus.create({
+      id: "sf_grab_links",
+      title: "Grab all matching links on page with SpeedForge...",
+      contexts: ["page", "selection"]
+    });
   });
 
+  await initMediaSnifferIfPermitted();
   const res = await ensureDaemonViaNativeHost();
   if (details.reason === "install" && !res.ok) {
     chrome.tabs.create({ url: chrome.runtime.getURL("setup.html") });
@@ -162,6 +307,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 });
 
 chrome.runtime.onStartup.addListener(async () => {
+  await initMediaSnifferIfPermitted();
   await ensureDaemonViaNativeHost();
 });
 
@@ -171,7 +317,15 @@ chrome.notifications.onClicked.addListener((notificationId) => {
   }
 });
 
-chrome.contextMenus.onClicked.addListener(async (info) => {
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId === "sf_grab_links") {
+    const tabId = tab?.id ? String(tab.id) : "";
+    const title = encodeURIComponent(tab?.title || "");
+    chrome.tabs.create({
+      url: chrome.runtime.getURL(`batch.html?tabId=${encodeURIComponent(tabId)}&title=${title}`)
+    });
+    return;
+  }
   if (info.menuItemId !== "dual_dl_send") return;
   const targetUrl = info.linkUrl || info.srcUrl;
   if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) return;
@@ -228,7 +382,9 @@ chrome.downloads.onCreated.addListener(async (item) => {
     if (!ready) return;
 
     await chrome.downloads.cancel(item.id);
-    await chrome.downloads.erase({ id: item.id });
+    if (chrome.downloads.erase) {
+      try { await chrome.downloads.erase({ id: item.id }); } catch {}
+    }
 
     const leafName = item.filename ? item.filename.replace(/\\/g, "/").split("/").pop() : "";
     const res = await sendToDaemon({
@@ -242,3 +398,5 @@ chrome.downloads.onCreated.addListener(async (item) => {
     notifyUser("SpeedForge Hand-off Failed", String(err));
   }
 });
+
+initMediaSnifferIfPermitted();

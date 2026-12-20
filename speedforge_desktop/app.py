@@ -15,6 +15,9 @@ import webbrowser
 
 from speedforge_bridge.server import DownloadJob, DownloadQueueServer
 from speedforge_core.models import APP_NAME, APP_VERSION
+from speedforge_core.post_actions import is_ffmpeg_available
+from speedforge_core.storage import compute_sha256
+from speedforge_core.time_schedule import is_within_schedule
 
 from .dialogs import (
     ACCENT_BLUE,
@@ -35,6 +38,37 @@ from .dialogs import (
     format_speed,
 )
 
+
+def format_job_inspector(job_dict: dict) -> tuple[str, str]:
+    """Format a compact 2-line adapter breakdown & status summary for the Desktop UI."""
+    name = str(job_dict.get("filename") or job_dict.get("url") or "Download")
+    status = str(job_dict.get("status") or "unknown")
+    pct = float(job_dict.get("progress_pct") or 0.0)
+    done_str = format_bytes(job_dict.get("completed_bytes"))
+    total_raw = job_dict.get("total_size")
+    total_str = format_bytes(total_raw) if total_raw else "?"
+    allowed = job_dict.get("allowed_interfaces") or []
+    filter_tag = f" | Links: {', '.join(allowed)}" if allowed else ""
+    headline = f"{name} — {status} ({pct:.1f}%, {done_str} / {total_str}){filter_tag}"
+
+    ifaces = job_dict.get("interfaces") or {}
+    if isinstance(ifaces, dict) and ifaces:
+        parts = []
+        for if_name, st in ifaces.items():
+            if not isinstance(st, dict):
+                continue
+            b_str = format_bytes(st.get("bytes"))
+            s_str = format_speed(st.get("bps"))
+            w_cnt = st.get("workers")
+            w_tag = f" ({w_cnt}w)" if w_cnt else ""
+            parts.append(f"{if_name}: {b_str} @ {s_str}{w_tag}")
+        detail = "  |  ".join(parts)
+    elif job_dict.get("error"):
+        detail = f"Error: {job_dict['error']}"
+    else:
+        detail = f"Saved path: {job_dict.get('output_path') or job_dict.get('save_dir') or '-'}"
+    return headline, detail
+
 class SpeedForgeDesktopApp:
     """Native Windows Desktop GUI + System Tray controller sharing DownloadQueueServer."""
 
@@ -50,6 +84,7 @@ class SpeedForgeDesktopApp:
         backend: str = "auto",
         open_browser: bool = False,
         start_minimized: bool = False,
+        schedule_window_override: str | None = None,
     ) -> None:
         self.open_browser = open_browser
         self.start_minimized = start_minimized
@@ -78,6 +113,7 @@ class SpeedForgeDesktopApp:
             confirm_save_handler=self._on_daemon_confirm_save,
             show_window_handler=lambda: self.enqueue_ui("show_window", None),
             browse_handler=self._on_daemon_browse_folder,
+            schedule_window_override=schedule_window_override,
         )
 
     def dashboard_url(self) -> str:
@@ -264,16 +300,62 @@ class SpeedForgeDesktopApp:
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
         self._tree.bind("<Double-1>", lambda _e: self._open_selected_folder())
+        self._tree.bind("<<TreeviewSelect>>", lambda _e: self._update_inspector())
+        self._tree.bind("<Button-3>", self._on_tree_right_click)
+
+        # Context menu for selected job
+        self._job_menu = tk.Menu(root, tearoff=0, bg=BG_CARD, fg=FG_TEXT, activebackground=BORDER_COLOR)
+        self._job_menu.add_command(label="Open File", command=self._open_selected_file)
+        self._job_menu.add_command(label="Open Containing Folder", command=self._open_selected_folder)
+        self._job_menu.add_command(label="Copy Download URL", command=self._copy_selected_url)
+        self._job_menu.add_command(label="Compute SHA-256 Hash", command=self._compute_selected_sha256)
+        self._job_menu.add_command(label="Change Save Folder...", command=self._change_selected_folder)
+        self._job_menu.add_separator()
+        self._job_menu.add_command(label="Pause", command=self._pause_selected)
+        self._job_menu.add_command(label="Resume / Retry", command=self._resume_selected)
+        self._job_menu.add_command(label="Remove", command=self._remove_selected)
+
+        # Live per-adapter inspector card
+        insp = tk.Frame(root, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER_COLOR)
+        insp.pack(fill=tk.X, padx=16, pady=(0, 8))
+        self._inspector_title = tk.StringVar(
+            value="Select a download above to inspect per-adapter (Wi-Fi / 5G) speeds"
+        )
+        self._inspector_detail = tk.StringVar(value="")
+        tk.Label(
+            insp,
+            textvariable=self._inspector_title,
+            bg=BG_CARD,
+            fg=FG_TEXT,
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+            padx=10,
+            pady=2,
+        ).pack(fill=tk.X, pady=(4, 0))
+        tk.Label(
+            insp,
+            textvariable=self._inspector_detail,
+            bg=BG_CARD,
+            fg=ACCENT_BLUE,
+            font=("Segoe UI", 9),
+            anchor="w",
+            padx=10,
+            pady=2,
+        ).pack(fill=tk.X, pady=(0, 4))
 
         # Footer
         foot = tk.Frame(root, bg=BG_DARK)
         foot.pack(fill=tk.X, padx=16, pady=(0, 10))
         self._status_footer = tk.StringVar(
-            value=f"Edge Extension API: http://{self.server.host}:{self.server.port}"
+            value=f"Extension API: http://{self.server.host}:{self.server.port}"
         )
         tk.Label(
             foot, textvariable=self._status_footer, bg=BG_DARK, fg=FG_MUTED, font=("Segoe UI", 9), anchor="w"
         ).pack(side=tk.LEFT)
+        self._sched_var = tk.StringVar(value="")
+        tk.Label(
+            foot, textvariable=self._sched_var, bg=BG_DARK, fg=ACCENT_GREEN, font=("Segoe UI", 9), anchor="e"
+        ).pack(side=tk.RIGHT)
 
         root.protocol("WM_DELETE_WINDOW", self._on_close_button)
         return root
@@ -348,15 +430,105 @@ class SpeedForgeDesktopApp:
 
         async def _act() -> None:
             j = self.server.jobs.get(jid)
-            if j and j.status in ("paused", "failed"):
+            if j and j.status in ("paused", "failed", "waiting_schedule"):
+                if j.status == "waiting_schedule":
+                    j.ignore_schedule = True
                 j.status = "queued"
                 j.error = None
                 j.cancel_requested = False
+                j.pause_for_schedule = False
                 self.server._save_queue()
                 self.server._broadcast_snapshot()
                 self.server._schedule_pending()
 
         self.submit_async(_act())
+
+    def _on_tree_right_click(self, event) -> None:
+        if self._tree is None:
+            return
+        row_id = self._tree.identify_row(event.y)
+        if row_id:
+            self._tree.selection_set(row_id)
+            self._update_inspector()
+            with contextlib.suppress(Exception):
+                self._job_menu.tk_popup(event.x_root, event.y_root)
+
+    def _open_selected_file(self) -> None:
+        jid = self._selected_job_id()
+        job = self.server.jobs.get(jid) if jid else None
+        if not job or not job.output_path:
+            return
+        fp = Path(job.output_path)
+        if fp.exists() and fp.is_file() and sys.platform == "win32":
+            with contextlib.suppress(OSError):
+                os.startfile(str(fp))  # type: ignore[attr-defined]
+        else:
+            self._open_selected_folder()
+
+    def _copy_selected_url(self) -> None:
+        jid = self._selected_job_id()
+        job = self.server.jobs.get(jid) if jid else None
+        if not job or self._root is None:
+            return
+        with contextlib.suppress(Exception):
+            self._root.clipboard_clear()
+            self._root.clipboard_append(job.url)
+            self._status_footer.set(f"Copied URL for {job.filename}")
+
+    def _change_selected_folder(self) -> None:
+        jid = self._selected_job_id()
+        job = self.server.jobs.get(jid) if jid else None
+        if not job or self._root is None:
+            return
+        chosen = browse_folder_dialog(job.save_dir or str(self.server.download_dir), parent=self._root)
+        if not chosen:
+            return
+
+        async def _act() -> None:
+            with contextlib.suppress(Exception):
+                self.server.confirm_job_destination(
+                    jid,
+                    save_dir=chosen,
+                    start_now=(job.status not in ("completed", "paused")),
+                )
+
+        self.submit_async(_act())
+
+    def _compute_selected_sha256(self) -> None:
+        from tkinter import messagebox
+
+        jid = self._selected_job_id()
+        job = self.server.jobs.get(jid) if jid else None
+        if not job or not job.output_path:
+            return
+        fp = Path(job.output_path)
+        if not fp.exists() or not fp.is_file():
+            if self._root is not None:
+                messagebox.showinfo("SHA-256", "File has not finished saving to disk yet.", parent=self._root)
+            return
+        self._status_footer.set(f"Computing SHA-256 for {fp.name}...")
+
+        async def _calc() -> None:
+            digest = await asyncio.to_thread(compute_sha256, fp)
+            self.enqueue_ui("sha256_result", (fp.name, digest))
+
+        self.submit_async(_calc())
+
+    def _update_inspector(self) -> None:
+        jid = self._selected_job_id()
+        job = self.server.jobs.get(jid) if jid else None
+        if job is None:
+            if self.server.jobs:
+                latest = max(self.server.jobs.values(), key=lambda j: j.created_at)
+                head, det = format_job_inspector(latest.to_dict())
+            else:
+                head = "Select a download above to inspect per-adapter (Wi-Fi / 5G) speeds"
+                det = ""
+        else:
+            head, det = format_job_inspector(job.to_dict())
+        if hasattr(self, "_inspector_title"):
+            self._inspector_title.set(head)
+            self._inspector_detail.set(det)
 
     def _open_selected_folder(self) -> None:
         jid = self._selected_job_id()
@@ -454,6 +626,19 @@ class SpeedForgeDesktopApp:
                     fut.set_exception(exc)
             elif kind == "status_msg":
                 self._status_footer.set(str(payload))
+            elif kind == "sha256_result":
+                from tkinter import messagebox
+
+                fname, digest = payload  # type: ignore[misc]
+                self._status_footer.set(f"SHA-256 ({fname}): {digest}")
+                with contextlib.suppress(Exception):
+                    self._root.clipboard_clear()
+                    self._root.clipboard_append(digest)
+                    messagebox.showinfo(
+                        "SHA-256 Checksum (Copied)",
+                        f"File: {fname}\n\nSHA-256:\n{digest}\n\n(Copied to clipboard)",
+                        parent=self._root,
+                    )
             elif kind == "quit":
                 self.shutdown()
                 return
@@ -524,6 +709,17 @@ class SpeedForgeDesktopApp:
             with contextlib.suppress(Exception):
                 self._tree.selection_set(selected)
 
+        if self.server.settings.schedule_enabled:
+            active_now = False
+            with contextlib.suppress(Exception):
+                active_now = is_within_schedule(self.server.settings.schedule_window)
+            state_txt = "Active Now" if active_now else "Waiting for Window"
+            self._sched_var.set(f"Night Schedule ({self.server.settings.schedule_window}): {state_txt}")
+        else:
+            ff_ok = is_ffmpeg_available()
+            self._sched_var.set("Night Schedule: Off" + ("" if ff_ok else "  |  ffmpeg missing"))
+
+        self._update_inspector()
         self._root.after(300, self._refresh_ui)
 
     async def _quick_enqueue_clipboard(self, url: str) -> None:

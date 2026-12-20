@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 from pathlib import Path
+import subprocess
 import sys
 from urllib.parse import parse_qs, unquote, urlparse
 import uuid
@@ -11,10 +12,21 @@ import webbrowser
 from speedforge_bridge.native_host import install_native_host
 from speedforge_bridge.server import DownloadJob
 from speedforge_core.models import APP_VERSION, DownloadError
+from speedforge_core.post_actions import (
+    get_ffmpeg_install_command,
+    get_windows_autostart,
+    is_ffmpeg_available,
+)
 from speedforge_core.settings import validate_save_dir
 from speedforge_core.storage import has_file_extension, sanitize_filename
-from speedforge_core.torrents import is_torrent_target
-from speedforge_core.updater import check_for_updates
+from speedforge_core.time_schedule import parse_time_window
+from speedforge_core.torrents import is_libtorrent_available, is_torrent_target
+from speedforge_core.updater import (
+    check_for_updates,
+    download_and_verify_update,
+    launch_installer,
+    resolve_update_sha256,
+)
 
 # Dark slate theme palette matching SpeedForge Web UI & icons
 BG_DARK = "#0f172a"
@@ -193,8 +205,8 @@ class NewDownloadDialog:
 
         self.win = tk.Toplevel(parent)
         self.win.title("Save File — SpeedForge" if existing_job else "New Download — SpeedForge")
-        self.win.geometry("620x400")
-        self.win.minsize(540, 360)
+        self.win.geometry("640x430")
+        self.win.minsize(560, 390)
         self.win.configure(bg=BG_DARK)
         self.win.transient(parent)
         with contextlib.suppress(tk.TclError):
@@ -320,13 +332,34 @@ class NewDownloadDialog:
             pref_frame, text="Always ask where to save", variable=self.always_ask_var
         ).pack(side=tk.LEFT)
 
+        # Adapter selection
+        ttk.Label(form, text="Network Links:").grid(row=6, column=0, sticky="w", pady=4, padx=(0, 10))
+        iface_frame = ttk.Frame(form)
+        iface_frame.grid(row=6, column=1, columnspan=2, sticky="w", pady=4)
+        self._iface_vars: list[tuple[str, tk.BooleanVar]] = []
+        avail_ifaces = self.server._get_candidates()
+        pre_allowed = {x.lower() for x in (existing_job.allowed_interfaces if existing_job else [])}
+        for iface in avail_ifaces:
+            checked = (
+                (not pre_allowed)
+                or (iface.name.lower() in pre_allowed)
+                or (iface.ip.lower() in pre_allowed)
+            )
+            bv = tk.BooleanVar(value=checked)
+            self._iface_vars.append((iface.name, bv))
+            ttk.Checkbutton(
+                iface_frame, text=f"{iface.name} ({iface.ip})", variable=bv
+            ).pack(side=tk.LEFT, padx=(0, 10))
+        if not avail_ifaces:
+            ttk.Label(iface_frame, text="No active adapters detected", style="Muted.TLabel").pack(side=tk.LEFT)
+
         size_text = (
             f"Size: {format_bytes(existing_job.total_size)} (leave Save As blank or omit extension to auto-detect)"
             if existing_job and existing_job.total_size
             else "Leave 'Save As' blank (or omit extension) to auto-detect filename & extension from server"
         )
         ttk.Label(form, text=size_text, style="Muted.TLabel").grid(
-            row=6, column=0, columnspan=3, sticky="w", pady=(10, 4)
+            row=7, column=0, columnspan=3, sticky="w", pady=(8, 4)
         )
 
         # Action Buttons
@@ -419,6 +452,18 @@ class NewDownloadDialog:
         media_flag = bool(self.media_var.get())
         remember = bool(self.remember_default_var.get())
         always_ask = bool(self.always_ask_var.get())
+        allowed_interfaces: list[str] = []
+        if self._iface_vars:
+            selected_names = [name for name, bv in self._iface_vars if bv.get()]
+            if not selected_names:
+                self.messagebox.showerror(
+                    "No Network Selected",
+                    "Please keep at least one network adapter checked.",
+                    parent=self.win,
+                )
+                return
+            if len(selected_names) < len(self._iface_vars):
+                allowed_interfaces = selected_names
 
         if self.existing_job is not None:
             job_id = self.existing_job.id
@@ -430,6 +475,7 @@ class NewDownloadDialog:
                     mirrors=mirrors,
                     extract_flag=extract_flag,
                     media_flag=media_flag,
+                    allowed_interfaces=allowed_interfaces,
                     start_now=start_now,
                     remember=remember,
                     always_ask=always_ask,
@@ -444,6 +490,7 @@ class NewDownloadDialog:
                     mirrors=mirrors,
                     extract_flag=extract_flag,
                     media_flag=media_flag,
+                    allowed_interfaces=allowed_interfaces,
                     start_now=start_now,
                     remember=remember,
                     always_ask=always_ask,
@@ -461,6 +508,7 @@ class NewDownloadDialog:
         mirrors: list[str],
         extract_flag: bool,
         media_flag: bool,
+        allowed_interfaces: list[str],
         start_now: bool,
         remember: bool,
         always_ask: bool,
@@ -471,6 +519,7 @@ class NewDownloadDialog:
         job.mirrors = mirrors
         job.extract = extract_flag
         job.extract_media = media_flag
+        job.allowed_interfaces = list(allowed_interfaces)
         self.server.confirm_job_destination(
             job_id,
             save_dir=chosen_dir,
@@ -489,6 +538,7 @@ class NewDownloadDialog:
         mirrors: list[str],
         extract_flag: bool,
         media_flag: bool,
+        allowed_interfaces: list[str],
         start_now: bool,
         remember: bool,
         always_ask: bool,
@@ -513,6 +563,7 @@ class NewDownloadDialog:
             mirrors=mirrors,
             extract=extract_flag,
             extract_media=media_flag,
+            allowed_interfaces=list(allowed_interfaces),
         )
         self.server.jobs[job.id] = job
         self.server._save_queue()
@@ -547,7 +598,7 @@ class SettingsDialog:
 
         self.win = tk.Toplevel(parent)
         self.win.title("Settings — SpeedForge")
-        self.win.geometry("560x360")
+        self.win.geometry("600x520")
         self.win.configure(bg=BG_DARK)
         self.win.transient(parent)
         apply_dark_titlebar(self.win)
@@ -574,32 +625,79 @@ class SettingsDialog:
         self.tray_close_var = tk.BooleanVar(value=bool(self.server.settings.minimize_to_tray_on_close))
         self.cat_var = tk.BooleanVar(value=bool(self.server.settings.auto_category_folders))
         self.clip_var = tk.BooleanVar(value=bool(app.clipboard_watch))
+        self.autostart_var = tk.BooleanVar(
+            value=bool(self.server.settings.start_with_windows or get_windows_autostart())
+        )
+        self.sched_enabled_var = tk.BooleanVar(value=bool(self.server.settings.schedule_enabled))
+        self.sched_window_var = tk.StringVar(value=self.server.settings.schedule_window)
+        self.sched_power_var = tk.StringVar(value=self.server.settings.schedule_power_action)
 
         ttk.Checkbutton(
             frame, text="Ask where to save downloads (Edge & clipboard links)", variable=self.ask_var
-        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=4)
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=3)
         ttk.Checkbutton(
             frame, text="Minimize to Windows System Tray when closing window", variable=self.tray_close_var
-        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=4)
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=3)
         ttk.Checkbutton(
             frame, text="Auto-sort by type (Archives / Videos / ISOs / Programs) when not prompted", variable=self.cat_var
-        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=4)
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=3)
         ttk.Checkbutton(
             frame, text="Monitor clipboard for downloadable URLs", variable=self.clip_var
-        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=4)
+        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=3)
+        ttk.Checkbutton(
+            frame, text="Start SpeedForge minimized to tray when Windows signs in", variable=self.autostart_var
+        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=3)
+
+        # Night-Mode Scheduler row
+        sched_box = ttk.Frame(frame)
+        sched_box.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(10, 4))
+        ttk.Checkbutton(
+            sched_box, text="Night Schedule (HH:MM-HH:MM):", variable=self.sched_enabled_var
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Entry(sched_box, textvariable=self.sched_window_var, width=14).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(sched_box, text="After finish:").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Combobox(
+            sched_box,
+            textvariable=self.sched_power_var,
+            values=("none", "sleep", "shutdown"),
+            state="readonly",
+            width=10,
+        ).pack(side=tk.LEFT)
+
+        # Runtime capabilities (FFmpeg & Torrents)
+        ff_ok = is_ffmpeg_available()
+        tor_ok = is_libtorrent_available()
+        cap_row = ttk.Frame(frame)
+        cap_row.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(10, 4))
+        cap_text = (
+            f"FFmpeg (HLS/DASH muxing): {'Ready' if ff_ok else 'Missing'}   •   "
+            f"Torrents (libtorrent): {'Ready' if tor_ok else 'Not installed'}"
+        )
+        ttk.Label(cap_row, text=cap_text, style="Muted.TLabel").pack(side=tk.LEFT)
+        if not ff_ok:
+            tk.Button(
+                cap_row,
+                text="Install FFmpeg...",
+                command=self._install_ffmpeg,
+                bg=BG_CARD,
+                fg=ACCENT_BLUE,
+                relief="flat",
+                padx=8,
+                pady=2,
+            ).pack(side=tk.RIGHT)
 
         self.status_var = tk.StringVar(
-            value=f"Edge / Extension Bridge: http://{self.server.host}:{self.server.port} (Native Host: com.dualdl.host)"
+            value=f"Extension Bridge: http://{self.server.host}:{self.server.port} (Native Host: com.dualdl.host)"
         )
         ttk.Label(frame, textvariable=self.status_var, style="Muted.TLabel").grid(
-            row=5, column=0, columnspan=3, sticky="w", pady=(12, 6)
+            row=8, column=0, columnspan=3, sticky="w", pady=(10, 6)
         )
 
         tools_row = ttk.Frame(frame)
-        tools_row.grid(row=6, column=0, columnspan=3, sticky="w", pady=6)
+        tools_row.grid(row=9, column=0, columnspan=3, sticky="w", pady=6)
         tk.Button(
             tools_row,
-            text="Install Chrome & Edge Native Host",
+            text="Install Browser Native Host (Edge/Chrome/Firefox)",
             command=self._install_native,
             bg=BG_CARD,
             fg=FG_TEXT,
@@ -609,7 +707,7 @@ class SettingsDialog:
         ).pack(side=tk.LEFT, padx=(0, 8))
         tk.Button(
             tools_row,
-            text="Check for Updates",
+            text="Check & Install Updates",
             command=self._check_updates,
             bg=BG_CARD,
             fg=FG_TEXT,
@@ -643,38 +741,95 @@ class SettingsDialog:
     def _install_native(self) -> None:
         try:
             install_native_host()
-            self.status_var.set("Native Messaging host registered for Microsoft Edge & Google Chrome!")
+            self.status_var.set("Native Messaging host registered for Edge, Chrome & Firefox!")
         except Exception as exc:
             self.messagebox.showerror("Native Host Error", str(exc), parent=self.win)
+
+    def _install_ffmpeg(self) -> None:
+        cmd = get_ffmpeg_install_command()
+        if sys.platform == "win32":
+            try:
+                subprocess.Popen(["cmd", "/k", cmd])
+                self.status_var.set(f"Opened installer terminal: {cmd} (restart SpeedForge after completion)")
+                return
+            except OSError:
+                pass
+        self.messagebox.showinfo("Install FFmpeg", f"Run in terminal:\n\n{cmd}", parent=self.win)
 
     def _check_updates(self) -> None:
         self.status_var.set("Checking GitHub Releases...")
 
         async def _check() -> None:
-            open_url: str | None = None
+            info = None
+            resolved_sha = None
+            err_msg: str | None = None
             try:
                 info = await check_for_updates(current_version=APP_VERSION)
                 if info.update_available:
-                    msg = f"Update available: v{info.latest_version} — opening Releases"
-                    open_url = info.release_url
-                else:
-                    msg = f"Up to date (v{info.current_version})"
+                    resolved_sha = await resolve_update_sha256(info)
             except Exception as exc:
-                msg = f"Update check failed: {exc}"
-
-            self.app.enqueue_ui("status_msg", msg)
+                err_msg = f"Update check failed: {exc}"
 
             def _apply_local() -> None:
-                with contextlib.suppress(Exception):
-                    if self.win.winfo_exists():
-                        self.status_var.set(msg)
-                if open_url:
-                    webbrowser.open(open_url)
+                if err_msg is not None or info is None:
+                    msg = err_msg or "Update check failed"
+                    self.app.enqueue_ui("status_msg", msg)
+                    with contextlib.suppress(Exception):
+                        if self.win.winfo_exists():
+                            self.status_var.set(msg)
+                    return
+
+                if not info.update_available:
+                    msg = f"Up to date (v{info.current_version})"
+                    self.app.enqueue_ui("status_msg", msg)
+                    with contextlib.suppress(Exception):
+                        if self.win.winfo_exists():
+                            self.status_var.set(msg)
+                    return
+
+                if info.asset_url:
+                    msg = f"Update v{info.latest_version} ready!"
+                    self.app.enqueue_ui("status_msg", msg)
+                    with contextlib.suppress(Exception):
+                        if self.win.winfo_exists():
+                            self.status_var.set(msg)
+                    want_auto = self.messagebox.askyesnocancel(
+                        "SpeedForge Update Available",
+                        f"New version v{info.latest_version} is available (installed: v{info.current_version}).\n\n"
+                        f"Download {info.asset_name or 'installer'} now via SpeedForge, verify SHA-256, and run setup?\n\n"
+                        "(Choose No to open the GitHub Releases page instead.)",
+                        parent=self.win if self.win.winfo_exists() else self.app._root,
+                    )
+                    if want_auto is True:
+                        self.app.submit_async(self._download_and_run_update(info, resolved_sha))
+                    elif want_auto is False:
+                        webbrowser.open(info.release_url)
+                else:
+                    msg = f"Update available: v{info.latest_version} — opening Releases"
+                    self.app.enqueue_ui("status_msg", msg)
+                    webbrowser.open(info.release_url)
 
             with contextlib.suppress(Exception):
                 self.win.after(0, _apply_local)
 
         self.app.submit_async(_check())
+
+    async def _download_and_run_update(self, info, expected_sha: str | None) -> None:
+        self.app.enqueue_ui("status_msg", f"Downloading v{info.latest_version} installer...")
+        try:
+            candidates = self.server._get_candidates()
+            if not candidates:
+                raise DownloadError("No active network adapters available")
+            dl_path = await download_and_verify_update(
+                info,
+                self.server.download_dir,
+                candidates,
+                expected_sha256=expected_sha,
+            )
+            self.app.enqueue_ui("status_msg", f"Verified v{info.latest_version} installer: {dl_path.name}")
+            launch_installer(dl_path)
+        except Exception as exc:
+            self.app.enqueue_ui("status_msg", f"Update download failed: {exc}")
 
     def _save(self) -> None:
         try:
@@ -683,21 +838,58 @@ class SettingsDialog:
             self.messagebox.showerror("Invalid Folder", str(exc), parent=self.win)
             return
 
+        raw_win = self.sched_window_var.get().strip() or "01:00-07:00"
+        if bool(self.sched_enabled_var.get()) or raw_win:
+            try:
+                raw_win = parse_time_window(raw_win).raw
+            except DownloadError as exc:
+                self.messagebox.showerror("Invalid Schedule Window", str(exc), parent=self.win)
+                return
+
         self.app.clipboard_watch = bool(self.clip_var.get())
         ask = bool(self.ask_var.get())
         tray_close = bool(self.tray_close_var.get())
         cat_folders = bool(self.cat_var.get())
+        autostart = bool(self.autostart_var.get())
+        sched_enabled = bool(self.sched_enabled_var.get())
+        sched_power = self.sched_power_var.get().strip() or "none"
+
         self.app.submit_async(
             self._apply(
-                str(validated), ask=ask, tray_close=tray_close, cat_folders=cat_folders
+                str(validated),
+                ask=ask,
+                tray_close=tray_close,
+                cat_folders=cat_folders,
+                autostart=autostart,
+                sched_enabled=sched_enabled,
+                sched_window=raw_win,
+                sched_power=sched_power,
             )
         )
         self.win.destroy()
 
-    async def _apply(self, path: str, *, ask: bool, tray_close: bool, cat_folders: bool) -> None:
-        self.server.update_settings(
-            default_download_dir=path,
-            ask_where_to_save=ask,
-            minimize_to_tray_on_close=tray_close,
-            auto_category_folders=cat_folders,
-        )
+    async def _apply(
+        self,
+        path: str,
+        *,
+        ask: bool,
+        tray_close: bool,
+        cat_folders: bool,
+        autostart: bool,
+        sched_enabled: bool,
+        sched_window: str,
+        sched_power: str,
+    ) -> None:
+        try:
+            self.server.update_settings(
+                default_download_dir=path,
+                ask_where_to_save=ask,
+                minimize_to_tray_on_close=tray_close,
+                auto_category_folders=cat_folders,
+                schedule_enabled=sched_enabled,
+                schedule_window=sched_window,
+                schedule_power_action=sched_power,
+                start_with_windows=autostart,
+            )
+        except Exception as exc:
+            self.app.enqueue_ui("status_msg", f"Failed to save settings: {exc}")

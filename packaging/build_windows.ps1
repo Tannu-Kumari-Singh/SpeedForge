@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.1.0",
+    [string]$Version = "1.2.0",
     [switch]$SkipInstaller
 )
 
@@ -46,9 +46,27 @@ $CompanionZip = Join-Path $Root "dist\SpeedForgeCompanion-Portable-$Version-win6
 if (Test-Path $CompanionZip) { Remove-Item $CompanionZip -Force }
 Compress-Archive -Path (Join-Path $Root "dist\SpeedForgeCompanion\*") -DestinationPath $CompanionZip -CompressionLevel Optimal
 
+$ExtChromiumZip = Join-Path $Root "dist\SpeedForge-Extension-Chromium-$Version.zip"
+$ExtFirefoxZip = Join-Path $Root "dist\SpeedForge-Extension-Firefox-$Version.zip"
 $ExtZip = Join-Path $Root "dist\SpeedForge-Extension-$Version.zip"
-if (Test-Path $ExtZip) { Remove-Item $ExtZip -Force }
-Compress-Archive -Path (Join-Path $Root "extension\*") -DestinationPath $ExtZip -CompressionLevel Optimal
+foreach ($z in @($ExtChromiumZip, $ExtFirefoxZip, $ExtZip)) {
+    if (Test-Path $z) { Remove-Item $z -Force }
+}
+
+$ExtStage = Join-Path $Root "build\ext_stage"
+if (Test-Path $ExtStage) { Remove-Item $ExtStage -Recurse -Force }
+$ChromStage = Join-Path $ExtStage "chromium"
+$FfStage = Join-Path $ExtStage "firefox"
+New-Item -ItemType Directory -Force -Path $ChromStage, $FfStage | Out-Null
+
+Get-ChildItem (Join-Path $Root "extension") | Where-Object { $_.Name -ne "manifest.firefox.json" } | Copy-Item -Destination $ChromStage -Recurse -Force
+Compress-Archive -Path (Join-Path $ChromStage "*") -DestinationPath $ExtChromiumZip -CompressionLevel Optimal
+Copy-Item $ExtChromiumZip $ExtZip -Force
+
+Get-ChildItem (Join-Path $Root "extension") | Where-Object { $_.Name -notin @("manifest.json", "manifest.firefox.json") } | Copy-Item -Destination $FfStage -Recurse -Force
+Copy-Item (Join-Path $Root "extension\manifest.firefox.json") (Join-Path $FfStage "manifest.json") -Force
+Compress-Archive -Path (Join-Path $FfStage "*") -DestinationPath $ExtFirefoxZip -CompressionLevel Optimal
+Remove-Item $ExtStage -Recurse -Force
 
 if (-not $SkipInstaller) {
     $isccCmd = Get-Command "iscc.exe" -ErrorAction SilentlyContinue

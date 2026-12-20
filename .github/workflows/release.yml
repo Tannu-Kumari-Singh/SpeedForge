@@ -27,6 +27,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest pyinstaller
 
+      - name: Install optional libtorrent wheel for torrent support
+        continue-on-error: true
+        run: |
+          pip install libtorrent
+
       - name: Run full test suite
         run: |
           python -m pytest -v
@@ -48,6 +53,17 @@ jobs:
         run: |
           .\packaging\build_windows.ps1 -Version "${{ steps.meta.outputs.version }}"
 
+      - name: Verify compiled Windows installers silently
+        shell: pwsh
+        run: |
+          $setup = "dist\SpeedForge-Setup-${{ steps.meta.outputs.version }}-win64.exe"
+          $comp = "dist\SpeedForgeCompanion-Setup-win64.exe"
+          Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          Start-Process -FilePath $comp -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          & "$env:LocalAppData\Programs\SpeedForge\SpeedForge.exe" --version
+          & "$env:LocalAppData\Programs\SpeedForge\SpeedForge.exe" --list-interfaces
+          & "$env:LocalAppData\SpeedForgeCompanion\SpeedForgeCompanion.exe" --version
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -61,6 +77,8 @@ jobs:
             dist/SpeedForgeCompanion-Setup-${{ steps.meta.outputs.version }}-win64.exe
             dist/SpeedForgeCompanion-Portable-${{ steps.meta.outputs.version }}-win64.zip
             dist/SpeedForge-Extension-${{ steps.meta.outputs.version }}.zip
+            dist/SpeedForge-Extension-Chromium-${{ steps.meta.outputs.version }}.zip
+            dist/SpeedForge-Extension-Firefox-${{ steps.meta.outputs.version }}.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true
           body_path: dist/RELEASE_NOTES.md

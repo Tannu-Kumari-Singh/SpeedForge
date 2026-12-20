@@ -220,6 +220,27 @@ def test_desktop_ui_helpers_and_window_smoke(tmp_path):
     assert derive_default_filename("https://example.com/path/archive%20v1.zip") == "archive v1.zip"
     assert derive_default_filename("magnet:?xt=urn:btih:123&dn=Fedora+ISO") == "Fedora ISO"
 
+    from speedforge_desktop.app import format_job_inspector
+    from speedforge_desktop.dialogs import NewDownloadDialog, SettingsDialog
+
+    head, det = format_job_inspector(
+        {
+            "filename": "ubuntu.iso",
+            "status": "downloading",
+            "progress_pct": 50.0,
+            "completed_bytes": 512 * 1024 * 1024,
+            "total_size": 1024 * 1024 * 1024,
+            "allowed_interfaces": ["Wi-Fi", "Ethernet 2"],
+            "interfaces": {
+                "Wi-Fi": {"bytes": 150 * 1024 * 1024, "bps": 15 * 1024 * 1024, "workers": 4},
+                "Ethernet 2": {"bytes": 362 * 1024 * 1024, "bps": 40 * 1024 * 1024, "workers": 8},
+            },
+        }
+    )
+    assert "ubuntu.iso" in head
+    assert "Wi-Fi, Ethernet 2" in head
+    assert "Wi-Fi:" in det and "40.0 MB/s (8w)" in det
+
     app = SpeedForgeDesktopApp(
         port=0,
         download_dir=tmp_path / "dl",
@@ -233,6 +254,12 @@ def test_desktop_ui_helpers_and_window_smoke(tmp_path):
         app._refresh_ui()
         assert app._tree is not None
         assert app._canvas is not None
+        assert hasattr(app, "_inspector_title")
+        assert hasattr(app, "_job_menu")
+        nd = NewDownloadDialog(root, app, initial_url="https://example.com/test.zip")
+        nd.win.destroy()
+        sd = SettingsDialog(root, app)
+        sd.win.destroy()
     finally:
         root.destroy()
 

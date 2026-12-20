@@ -17,6 +17,7 @@ import dual_dl
 from dual_dl_core import (
     APP_NAME,
     APP_VERSION,
+    DEFAULT_FIREFOX_EXTENSION_ID,
     GITHUB_REPO,
     NATIVE_HOST_NAME,
     DownloadError,
@@ -26,18 +27,27 @@ from dual_dl_core import (
     build_parser,
     create_tray_icon_image,
     detect_interfaces,
+    download_and_verify_update,
     download_file,
     download_torrent,
     enable_windows_sparse,
+    get_ffmpeg_install_command,
+    get_windows_autostart,
     handle_native_command,
     install_native_host,
     is_downloadable_clipboard_url,
+    is_ffmpeg_available,
     is_newer_version,
     is_torrent_target,
+    launch_installer,
     parse_release_payload,
     parse_semver,
+    parse_time_window,
     read_native_message,
     resolve_media_url,
+    resolve_update_sha256,
+    seconds_until_window_change,
+    set_windows_autostart,
     uninstall_native_host,
     verify_update_sha256,
     write_native_message,
@@ -233,23 +243,34 @@ def test_install_and_uninstall_native_host_files(tmp_path):
 
     chrome_manifest = json.loads(written["chrome_manifest"].read_text(encoding="utf-8"))
     edge_manifest = json.loads(written["edge_manifest"].read_text(encoding="utf-8"))
+    firefox_manifest = json.loads(written["firefox_manifest"].read_text(encoding="utf-8"))
     assert chrome_manifest["name"] == NATIVE_HOST_NAME
     assert edge_manifest["name"] == NATIVE_HOST_NAME
+    assert firefox_manifest["name"] == NATIVE_HOST_NAME
     assert chrome_manifest["allowed_origins"] == [
         "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
     ]
+    assert firefox_manifest["allowed_extensions"] == [DEFAULT_FIREFOX_EXTENSION_ID]
 
     uninstall_native_host(state_dir=tmp_path, unregister_windows_registry=False)
     assert not written["launcher"].exists()
     assert not written["chrome_manifest"].exists()
     assert not written["edge_manifest"].exists()
+    assert not written["firefox_manifest"].exists()
 
 
 def test_extension_manifest_and_privacy_policy():
     manifest = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
     assert "nativeMessaging" in manifest["permissions"]
     assert "downloads" in manifest["permissions"]
+    assert "webRequest" in manifest["optional_permissions"]
+    assert "scripting" in manifest["optional_permissions"]
     assert "SpeedForge" in manifest["name"]
+    assert manifest["version"] == "1.2.0"
+
+    ff_manifest = json.loads((ROOT / "extension" / "manifest.firefox.json").read_text(encoding="utf-8"))
+    assert ff_manifest["browser_specific_settings"]["gecko"]["id"] == DEFAULT_FIREFOX_EXTENSION_ID
+    assert ff_manifest["background"]["scripts"] == ["background.js"]
     assert (ROOT / "PRIVACY.md").exists()
 
 
@@ -446,11 +467,12 @@ def test_updater_semver_and_release_payload_and_sha256(tmp_path):
 
 def test_packaging_manifests_valid_and_branded(capsys):
     assert APP_NAME == "SpeedForge"
-    assert APP_VERSION == "1.1.0"
+    assert APP_VERSION == "1.2.0"
     assert GITHUB_REPO == "nycure/SpeedForge"
 
     pyproj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert pyproj["project"]["name"] == "speedforge"
+    assert pyproj["project"]["version"] == "1.2.0"
     assert pyproj["project"]["urls"]["Repository"] == f"https://github.com/{GITHUB_REPO}"
 
     for fname in ("com.dualdl.host.chrome.json", "com.dualdl.host.edge.json"):
@@ -462,9 +484,13 @@ def test_packaging_manifests_valid_and_branded(capsys):
         ROOT / "packaging" / "installer.iss",
         ROOT / "packaging" / "build_windows.ps1",
         ROOT / ".github" / "workflows" / "release.yml",
+        ROOT / ".github" / "workflows" / "pypi.yml",
         ROOT / "packaging" / "winget" / "nycure.SpeedForge.yaml",
         ROOT / "packaging" / "winget" / "nycure.SpeedForge.installer.yaml",
         ROOT / "packaging" / "winget" / "nycure.SpeedForge.locale.en-US.yaml",
+        ROOT / "packaging" / "winget-companion" / "nycure.SpeedForgeCompanion.yaml",
+        ROOT / "packaging" / "winget-companion" / "nycure.SpeedForgeCompanion.installer.yaml",
+        ROOT / "packaging" / "winget-companion" / "nycure.SpeedForgeCompanion.locale.en-US.yaml",
     ):
         txt = check_path.read_text(encoding="utf-8")
         assert "SpeedForge" in txt
@@ -474,20 +500,335 @@ def test_packaging_manifests_valid_and_branded(capsys):
         [
             "--ipv6",
             "--tray",
+            "--minimized",
             "--open-browser",
+            "--schedule",
+            "01:00-07:00",
             "--extract-media",
             "--torrent",
+            "--self-update",
+            "--no-launch",
             "https://example.com/file.bin",
         ]
     )
     assert args.ipv6 is True
     assert args.tray is True
+    assert args.minimized is True
     assert args.open_browser is True
+    assert args.schedule == "01:00-07:00"
     assert args.extract_media is True
     assert args.torrent is True
+    assert args.self_update is True
+    assert args.no_launch is True
 
     with pytest.raises(SystemExit) as exc:
         parser.parse_args(["--version"])
     assert exc.value.code == 0
     assert f"{APP_NAME} {APP_VERSION}" in capsys.readouterr().out
     assert hasattr(dual_dl, "SpeedForgeTrayApp")
+
+
+def test_time_window_schedule_and_daemon_night_mode(tmp_path):
+    from datetime import datetime
+
+    win_day = parse_time_window("9:00-17:30")
+    assert win_day.raw == "09:00-17:30"
+    assert win_day.contains(datetime(2026, 12, 21, 10, 0))
+    assert not win_day.contains(datetime(2026, 12, 21, 18, 0))
+
+    win_night = parse_time_window("23:00-06:00")
+    assert win_night.overnight is True
+    assert win_night.contains(datetime(2026, 12, 21, 23, 45))
+    assert win_night.contains(datetime(2026, 12, 21, 3, 15))
+    assert not win_night.contains(datetime(2026, 12, 21, 12, 0))
+    assert seconds_until_window_change("23:00-06:00", datetime(2026, 12, 21, 22, 0)) == 3600.0
+
+    for bad in ("invalid", "25:00-01:00", "01:00-01:00"):
+        with pytest.raises(DownloadError):
+            parse_time_window(bad)
+
+    payload = b"NightModePayload" * 512
+    clock = [datetime(2026, 12, 21, 12, 0)]  # Outside 01:00-07:00
+
+    async def handle_file(request: web.Request) -> web.Response:
+        rng = request.headers.get("Range")
+        if rng == "bytes=0-0":
+            return web.Response(
+                body=payload[:1],
+                status=206,
+                headers={
+                    "Content-Range": f"bytes 0-0/{len(payload)}",
+                    "Accept-Ranges": "bytes",
+                },
+            )
+        if rng and rng.startswith("bytes="):
+            s, e = rng[6:].split("-", 1)
+            si, ei = int(s), int(e)
+            return web.Response(
+                body=payload[si : ei + 1],
+                status=206,
+                headers={
+                    "Content-Range": f"bytes {si}-{ei}/{len(payload)}",
+                    "Accept-Ranges": "bytes",
+                },
+            )
+        return web.Response(body=payload)
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_get("/night.bin", handle_file)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        fport = site._server.sockets[0].getsockname()[1]
+
+        srv = DownloadQueueServer(
+            port=0,
+            state_dir=tmp_path / "state",
+            download_dir=tmp_path / "dl",
+            candidates_override=[InterfaceInfo("Wi-Fi", "127.0.0.1", 150)],
+            notify=False,
+            schedule_window_override="01:00-07:00",
+            now_fn=lambda: clock[0],
+        )
+        port = await srv.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            headers = {"Authorization": f"Bearer {srv.token}"}
+            async with aiohttp.ClientSession() as client:
+                async with client.post(
+                    f"{base}/api/downloads",
+                    headers=headers,
+                    json={"url": f"http://127.0.0.1:{fport}/night.bin", "auto_start": True},
+                ) as resp:
+                    assert resp.status == 201
+                    job = (await resp.json())["job"]
+                    assert job["status"] == "waiting_schedule"
+
+                clock[0] = datetime(2026, 12, 21, 2, 0)
+                srv._apply_schedule_policy()
+                for _ in range(40):
+                    async with client.get(f"{base}/api/downloads", headers=headers) as r:
+                        cur = (await r.json())["jobs"][0]
+                        if cur["status"] == "completed":
+                            break
+                    await asyncio.sleep(0.1)
+                else:
+                    raise AssertionError("Scheduled job did not finish once window opened")
+                assert (tmp_path / "dl" / "night.bin").read_bytes() == payload
+        finally:
+            await srv.stop()
+            await runner.cleanup()
+
+    asyncio.run(scenario())
+
+
+def test_updater_sidecar_sha256_download_and_mismatch_rejection(tmp_path):
+    installer_bytes = b"MZ-SpeedForge-Setup-1.2.0" * 1024
+    real_sha = hashlib.sha256(installer_bytes).hexdigest()
+
+    async def handle_setup(request: web.Request) -> web.Response:
+        rng = request.headers.get("Range")
+        if rng == "bytes=0-0":
+            return web.Response(
+                body=installer_bytes[:1],
+                status=206,
+                headers={"Content-Range": f"bytes 0-0/{len(installer_bytes)}", "Accept-Ranges": "bytes"},
+            )
+        if rng and rng.startswith("bytes="):
+            s, e = rng[6:].split("-", 1)
+            si, ei = int(s), int(e)
+            return web.Response(
+                body=installer_bytes[si : ei + 1],
+                status=206,
+                headers={"Content-Range": f"bytes {si}-{ei}/{len(installer_bytes)}", "Accept-Ranges": "bytes"},
+            )
+        return web.Response(body=installer_bytes)
+
+    async def handle_good_sha(request: web.Request) -> web.Response:
+        return web.Response(text=f"{real_sha}  SpeedForge-Setup-1.2.0-win64.exe\n")
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_get("/SpeedForge-Setup-1.2.0-win64.exe", handle_setup)
+        app.router.add_get("/SpeedForge-Setup-1.2.0-win64.exe.sha256", handle_good_sha)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+
+        try:
+            payload = {
+                "tag_name": "v1.2.0",
+                "html_url": "https://github.com/nycure/SpeedForge/releases/tag/v1.2.0",
+                "body": "SpeedForge release without inline digest",
+                "assets": [
+                    {
+                        "name": "SpeedForgeCompanion-Setup-win64.exe.sha256",
+                        "browser_download_url": f"http://127.0.0.1:{port}/companion.sha256",
+                    },
+                    {
+                        "name": "SpeedForge-Setup-1.2.0-win64.exe",
+                        "browser_download_url": f"http://127.0.0.1:{port}/SpeedForge-Setup-1.2.0-win64.exe",
+                    },
+                    {
+                        "name": "SpeedForge-Setup-1.2.0-win64.exe.sha256",
+                        "browser_download_url": f"http://127.0.0.1:{port}/SpeedForge-Setup-1.2.0-win64.exe.sha256",
+                    },
+                ],
+            }
+            info = parse_release_payload(payload, current_version="1.1.0")
+            assert info.update_available is True
+            assert info.sha_asset_url.endswith("/SpeedForge-Setup-1.2.0-win64.exe.sha256")
+
+            resolved = await resolve_update_sha256(info)
+            assert resolved == real_sha
+
+            candidates = [InterfaceInfo("Wi-Fi", "127.0.0.1", 500)]
+            dl_path = await download_and_verify_update(info, tmp_path / "dl", candidates)
+            assert dl_path.exists()
+            assert verify_update_sha256(dl_path, real_sha)
+            assert launch_installer(dl_path, dry_run=True) == [str(dl_path)]
+
+            with pytest.raises(DownloadError):
+                await download_and_verify_update(
+                    info,
+                    tmp_path / "bad_dl",
+                    candidates,
+                    expected_sha256="f" * 64,
+                )
+            assert not (tmp_path / "bad_dl" / "SpeedForge-Setup-1.2.0-win64.exe").exists()
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(scenario())
+
+
+def test_batch_downloads_adapter_filter_and_sha256_endpoint(tmp_path):
+    payload_a = b"BatchAlpha" * 400
+    payload_b = b"BatchBeta" * 400
+
+    async def serve_a(request: web.Request) -> web.Response:
+        return web.Response(body=payload_a)
+
+    async def serve_b(request: web.Request) -> web.Response:
+        return web.Response(body=payload_b)
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_get("/a.bin", serve_a)
+        app.router.add_get("/b.bin", serve_b)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        fport = site._server.sockets[0].getsockname()[1]
+
+        srv = DownloadQueueServer(
+            port=0,
+            state_dir=tmp_path / "state",
+            download_dir=tmp_path / "dl",
+            candidates_override=[
+                InterfaceInfo("Wi-Fi", "127.0.0.1", 150),
+                InterfaceInfo("BadLink", "203.0.113.99", 10),
+            ],
+            notify=False,
+        )
+        port = await srv.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            headers = {"Authorization": f"Bearer {srv.token}"}
+            async with aiohttp.ClientSession() as client:
+                async with client.post(
+                    f"{base}/api/downloads/batch",
+                    headers=headers,
+                    json={
+                        "urls": [
+                            f"http://127.0.0.1:{fport}/a.bin",
+                            f"http://127.0.0.1:{fport}/b.bin",
+                        ],
+                        "allowed_interfaces": ["Wi-Fi"],
+                    },
+                ) as resp:
+                    assert resp.status == 201
+                    jobs = (await resp.json())["jobs"]
+                    assert len(jobs) == 2
+                    assert all(j["allowed_interfaces"] == ["Wi-Fi"] for j in jobs)
+
+                for _ in range(50):
+                    async with client.get(f"{base}/api/downloads", headers=headers) as r:
+                        cur = (await r.json())["jobs"]
+                        if all(j["status"] == "completed" for j in cur):
+                            break
+                    await asyncio.sleep(0.1)
+                else:
+                    raise AssertionError("Batch jobs did not complete using allowed Wi-Fi filter")
+
+                async with client.post(
+                    f"{base}/api/downloads/{jobs[0]['id']}/sha256",
+                    headers=headers,
+                ) as r:
+                    assert r.status == 200
+                    sdata = await r.json()
+                    assert sdata["sha256"] == hashlib.sha256(payload_a).hexdigest()
+        finally:
+            await srv.stop()
+            await runner.cleanup()
+
+    asyncio.run(scenario())
+
+
+def test_windows_autostart_and_ffmpeg_helpers(monkeypatch):
+    store: dict[tuple[str, str], str] = {}
+
+    class FakeKey:
+        def __init__(self, subkey: str):
+            self.subkey = subkey
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class FakeWinreg:
+        HKEY_CURRENT_USER = "HKCU"
+        KEY_READ = 1
+        KEY_SET_VALUE = 2
+        REG_SZ = 1
+
+        @staticmethod
+        def CreateKey(_hive, subkey):
+            return FakeKey(subkey)
+
+        @staticmethod
+        def OpenKey(_hive, subkey, _res=0, _acc=0):
+            return FakeKey(subkey)
+
+        @staticmethod
+        def SetValueEx(key, name, _res, _typ, val):
+            store[(key.subkey, name)] = val
+
+        @staticmethod
+        def QueryValueEx(key, name):
+            if (key.subkey, name) not in store:
+                raise FileNotFoundError()
+            return (store[(key.subkey, name)], 1)
+
+        @staticmethod
+        def DeleteValue(key, name):
+            if (key.subkey, name) not in store:
+                raise FileNotFoundError()
+            del store[(key.subkey, name)]
+
+    assert get_windows_autostart(reg_module=FakeWinreg) is False
+    assert set_windows_autostart(True, command='"SpeedForgeGUI.exe" --minimized', reg_module=FakeWinreg) is True
+    assert get_windows_autostart(reg_module=FakeWinreg) is True
+    assert set_windows_autostart(False, reg_module=FakeWinreg) is False
+    assert get_windows_autostart(reg_module=FakeWinreg) is False
+
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    assert is_ffmpeg_available() is False
+    assert "winget install" in get_ffmpeg_install_command()

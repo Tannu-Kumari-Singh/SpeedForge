@@ -172,7 +172,9 @@
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
         <span class="pill"><span id="connDot" class="dot"></span><span id="connLabel">Connecting</span></span>
+        <span class="pill" id="capPill" style="color:var(--muted);">Checking tools...</span>
         <button class="sm" id="checkUpdateBtn">Check Updates</button>
+        <button class="sm primary" id="installUpdateBtn" style="display:none;">Download &amp; Install Update</button>
       </div>
     </header>
 
@@ -241,6 +243,18 @@
           <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--text);">
             <input type="checkbox" id="mediaChk" style="width:auto;" /> Media extractor (yt-dlp)
           </label>
+        </div>
+        <div>
+          <label for="schedWindowInput">Night Schedule Window (HH:MM-HH:MM)</label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input type="checkbox" id="schedEnabledChk" style="width:auto;" title="Enable Night Schedule" />
+            <input id="schedWindowInput" type="text" placeholder="01:00-07:00" />
+            <button type="button" id="saveSchedBtn" style="white-space:nowrap;">Save Schedule</button>
+          </div>
+        </div>
+        <div>
+          <label>Selected Network Adapters</label>
+          <div id="webIfaceChecks" style="display:flex;gap:10px;flex-wrap:wrap;font-size:12px;padding-top:6px;"></div>
         </div>
       </div>
       <div id="addMsg" style="font-size:12px;margin-top:8px;color:var(--muted);"></div>
@@ -377,7 +391,10 @@
             body: JSON.stringify({ save_dir: document.getElementById("saveDirInput").value.trim() || job.save_dir, start_now: true })
           }), "sm primary");
         }
-        if (job.status === "downloading" || job.status === "queued") {
+        if (job.status === "waiting_schedule") {
+          addBtn("Start Now", () => api(`/api/downloads/${job.id}/resume`, { method: "POST" }), "sm primary");
+        }
+        if (job.status === "downloading" || job.status === "queued" || job.status === "waiting_schedule") {
           addBtn("Pause", () => api(`/api/downloads/${job.id}/pause`, { method: "POST" }));
         }
         if (job.status === "paused" || job.status === "failed") {
@@ -385,8 +402,12 @@
         }
         if (job.status === "completed") {
           addBtn("Open Folder", () => api(`/api/downloads/${job.id}/open-folder`, { method: "POST" }));
+          addBtn("SHA-256", async () => {
+            const res = await api(`/api/downloads/${job.id}/sha256`, { method: "POST" });
+            document.getElementById("updateNotice").textContent = `SHA-256 (${res.filename}): ${res.sha256}`;
+          });
         }
-        if (job.status === "downloading" || job.status === "queued" || job.status === "paused" || job.status === "awaiting_save") {
+        if (job.status === "downloading" || job.status === "queued" || job.status === "paused" || job.status === "awaiting_save" || job.status === "waiting_schedule") {
           addBtn("Cancel", () => api(`/api/downloads/${job.id}/cancel`, { method: "POST" }), "sm danger");
         } else {
           addBtn("Remove", () => api(`/api/downloads/${job.id}`, { method: "DELETE" }));
@@ -396,17 +417,55 @@
     }
 
     let saveDirTouched = false;
+    let schedTouched = false;
+    let disabledWebIfaces = new Set();
     document.getElementById("saveDirInput").addEventListener("input", () => { saveDirTouched = true; });
+    document.getElementById("schedWindowInput").addEventListener("input", () => { schedTouched = true; });
+
+    function renderWebIfaceCheckboxes(ifaces) {
+      const box = document.getElementById("webIfaceChecks");
+      if (!ifaces.length) { box.textContent = "None"; return; }
+      box.innerHTML = "";
+      for (const iface of ifaces) {
+        const lbl = document.createElement("label");
+        lbl.style.cssText = "display:inline-flex;align-items:center;gap:5px;margin:0;color:var(--text);cursor:pointer;";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.style.width = "auto";
+        cb.checked = !disabledWebIfaces.has(iface.name.toLowerCase());
+        cb.onchange = () => {
+          const low = iface.name.toLowerCase();
+          if (cb.checked) disabledWebIfaces.delete(low);
+          else disabledWebIfaces.add(low);
+        };
+        const sp = document.createElement("span");
+        sp.textContent = iface.name;
+        lbl.appendChild(cb);
+        lbl.appendChild(sp);
+        box.appendChild(lbl);
+      }
+    }
 
     async function refreshOnce() {
       try {
-        const [ifRes, dlRes, cfgRes] = await Promise.all([
+        const [ifRes, dlRes, cfgRes, healthRes] = await Promise.all([
           api("/api/interfaces"),
           api("/api/downloads"),
           api("/api/settings").catch(() => null),
+          fetch("/api/health").then(r => r.ok ? r.json() : null).catch(() => null),
         ]);
-        if (cfgRes && cfgRes.settings && !saveDirTouched) {
-          document.getElementById("saveDirInput").value = cfgRes.settings.default_download_dir || "";
+        if (cfgRes && cfgRes.settings) {
+          if (!saveDirTouched) {
+            document.getElementById("saveDirInput").value = cfgRes.settings.default_download_dir || "";
+          }
+          if (!schedTouched) {
+            document.getElementById("schedEnabledChk").checked = Boolean(cfgRes.settings.schedule_enabled);
+            document.getElementById("schedWindowInput").value = cfgRes.settings.schedule_window || "01:00-07:00";
+          }
+        }
+        if (healthRes) {
+          document.getElementById("capPill").textContent =
+            `FFmpeg: ${healthRes.ffmpeg_ready ? "Ready" : "Missing"} • Torrents: ${healthRes.torrents_ready ? "Ready" : "Off"}`;
         }
         document.getElementById("tokenCard").style.display = "none";
         document.getElementById("connDot").classList.add("ok");
@@ -416,6 +475,7 @@
         document.getElementById("ifaceSummary").textContent = ifaces.length
           ? ifaces.map(i => `${i.name} (${i.ip})`).join(" + ")
           : "No active interfaces";
+        renderWebIfaceCheckboxes(ifaces);
         renderJobs(dlRes.jobs || []);
       } catch {
         document.getElementById("connDot").classList.remove("ok");
@@ -492,6 +552,27 @@
       }
     });
 
+    document.getElementById("saveSchedBtn").addEventListener("click", async () => {
+      const msg = document.getElementById("addMsg");
+      try {
+        await api("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            schedule_enabled: document.getElementById("schedEnabledChk").checked,
+            schedule_window: document.getElementById("schedWindowInput").value.trim()
+          })
+        });
+        schedTouched = false;
+        msg.style.color = "#22c55e";
+        msg.textContent = "Night Schedule settings saved!";
+        await refreshOnce();
+      } catch (err) {
+        msg.style.color = "#ef4444";
+        msg.textContent = err.message;
+      }
+    });
+
     document.getElementById("addBtn").addEventListener("click", async () => {
       const url = document.getElementById("urlInput").value.trim();
       const filename = document.getElementById("filenameInput").value.trim();
@@ -502,6 +583,13 @@
       const extract_media = document.getElementById("mediaChk").checked;
       const msg = document.getElementById("addMsg");
       if (!url) { msg.textContent = "Please enter a URL."; return; }
+      const allowed = [];
+      for (const lbl of document.querySelectorAll("#webIfaceChecks label")) {
+        const cb = lbl.querySelector("input");
+        const sp = lbl.querySelector("span");
+        if (cb && cb.checked && sp) allowed.push(sp.textContent);
+      }
+      const totalChecks = document.querySelectorAll("#webIfaceChecks input").length;
       try {
         await api("/api/downloads", {
           method: "POST",
@@ -513,6 +601,7 @@
             mirrors,
             extract,
             extract_media,
+            allowed_interfaces: (allowed.length && allowed.length < totalChecks) ? allowed : undefined,
             source: "web"
           })
         });
@@ -529,16 +618,36 @@
 
     document.getElementById("checkUpdateBtn").addEventListener("click", async () => {
       const notice = document.getElementById("updateNotice");
+      const instBtn = document.getElementById("installUpdateBtn");
       notice.textContent = "Checking GitHub Releases...";
       try {
         const res = await api("/api/updates");
         if (res.update_available) {
           notice.textContent = `Update available: v${res.latest_version} — ${res.release_url}`;
+          if (res.asset_url) instBtn.style.display = "inline-block";
         } else {
           notice.textContent = `Up to date (v${res.current_version})`;
+          instBtn.style.display = "none";
         }
       } catch (err) {
         notice.textContent = `Update check error: ${err.message}`;
+      }
+    });
+
+    document.getElementById("installUpdateBtn").addEventListener("click", async () => {
+      const notice = document.getElementById("updateNotice");
+      notice.textContent = "Downloading & verifying SHA-256 update installer...";
+      try {
+        const res = await api("/api/updates/install", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_launch: true })
+        });
+        notice.textContent = res.installer_path
+          ? `Verified & launched: ${res.installer_path}`
+          : "Already up to date.";
+      } catch (err) {
+        notice.textContent = `Update install failed: ${err.message}`;
       }
     });
 
