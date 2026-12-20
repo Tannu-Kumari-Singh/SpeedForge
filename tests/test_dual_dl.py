@@ -1632,15 +1632,16 @@ def test_extension_manifest_and_assets_valid():
     import json
 
     ext_dir = Path(__file__).resolve().parent.parent / "extension"
-    manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+    common_dir = ext_dir / "common"
+    manifest = json.loads((ext_dir / "targets" / "chromium" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifest_version"] == 3
     assert "downloads" in manifest["permissions"]
     assert "cookies" in manifest["permissions"]
-    assert (ext_dir / manifest["background"]["service_worker"]).exists()
-    assert (ext_dir / manifest["action"]["default_popup"]).exists()
-    assert (ext_dir / manifest["options_page"]).exists()
+    assert (common_dir / manifest["background"]["service_worker"]).exists()
+    assert (common_dir / manifest["action"]["default_popup"]).exists()
+    assert (common_dir / manifest["options_page"]).exists()
     for icon_path in manifest["icons"].values():
-        assert (ext_dir / icon_path).exists()
+        assert (common_dir / icon_path).exists()
 
 
 

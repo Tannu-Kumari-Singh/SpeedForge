@@ -1,0 +1,44 @@
+name: Lint & Validate Browser Extensions
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "extension/**"
+      - "packaging/build_extensions.py"
+      - "pyproject.toml"
+      - "speedforge_core/models.py"
+  pull_request:
+    paths:
+      - "extension/**"
+      - "packaging/build_extensions.py"
+      - "pyproject.toml"
+      - "speedforge_core/models.py"
+  workflow_dispatch:
+
+jobs:
+  validate-extensions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check JS syntax
+        run: |
+          for f in extension/common/*.js; do
+            node --check "$f"
+          done
+
+      - name: Validate version sync, build per-browser ZIPs, and run addons-linter
+        run: |
+          python packaging/build_extensions.py --lint

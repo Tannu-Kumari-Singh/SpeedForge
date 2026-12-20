@@ -37,7 +37,7 @@ if ($LASTEXITCODE -ne 0) { throw "--list-interfaces check failed" }
 & $CompanionExePath --version
 if ($LASTEXITCODE -ne 0) { throw "Companion --version check failed" }
 
-Write-Host "==> Packaging Portable ZIPs & Browser Extension ZIP..." -ForegroundColor Cyan
+Write-Host "==> Packaging Portable ZIPs & Browser Extension ZIPs..." -ForegroundColor Cyan
 $PortableZip = Join-Path $Root "dist\SpeedForge-Portable-$Version-win64.zip"
 if (Test-Path $PortableZip) { Remove-Item $PortableZip -Force }
 Compress-Archive -Path (Join-Path $Root "dist\SpeedForge\*") -DestinationPath $PortableZip -CompressionLevel Optimal
@@ -46,29 +46,8 @@ $CompanionZip = Join-Path $Root "dist\SpeedForgeCompanion-Portable-$Version-win6
 if (Test-Path $CompanionZip) { Remove-Item $CompanionZip -Force }
 Compress-Archive -Path (Join-Path $Root "dist\SpeedForgeCompanion\*") -DestinationPath $CompanionZip -CompressionLevel Optimal
 
-$ExtChromiumZip = Join-Path $Root "dist\SpeedForge-Extension-Chromium-$Version.zip"
-$ExtFirefoxZip = Join-Path $Root "dist\SpeedForge-Extension-Firefox-$Version.zip"
-$ExtZip = Join-Path $Root "dist\SpeedForge-Extension-$Version.zip"
-foreach ($z in @($ExtChromiumZip, $ExtFirefoxZip, $ExtZip)) {
-    if (Test-Path $z) { Remove-Item $z -Force }
-}
-
-$ExtStage = Join-Path $Root "build\ext_stage"
-if (Test-Path $ExtStage) { Remove-Item $ExtStage -Recurse -Force }
-$ChromStage = Join-Path $ExtStage "chromium"
-$FfStage = Join-Path $ExtStage "firefox"
-New-Item -ItemType Directory -Force -Path $ChromStage, $FfStage | Out-Null
-
-Get-ChildItem (Join-Path $Root "extension") | Where-Object { $_.Name -ne "manifest.firefox.json" } | Copy-Item -Destination $ChromStage -Recurse -Force
-python -c "from pathlib import Path; import zipfile; src = Path(r'$ChromStage'); dst = Path(r'$ExtChromiumZip'); z = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED); [z.write(p, p.relative_to(src).as_posix()) for p in sorted(src.rglob('*')) if p.is_file()]; z.close()"
-if ($LASTEXITCODE -ne 0) { throw "Failed to create Chromium extension ZIP" }
-Copy-Item $ExtChromiumZip $ExtZip -Force
-
-Get-ChildItem (Join-Path $Root "extension") | Where-Object { $_.Name -notin @("manifest.json", "manifest.firefox.json") } | Copy-Item -Destination $FfStage -Recurse -Force
-Copy-Item (Join-Path $Root "extension\manifest.firefox.json") (Join-Path $FfStage "manifest.json") -Force
-python -c "from pathlib import Path; import zipfile; src = Path(r'$FfStage'); dst = Path(r'$ExtFirefoxZip'); z = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED); [z.write(p, p.relative_to(src).as_posix()) for p in sorted(src.rglob('*')) if p.is_file()]; z.close()"
-if ($LASTEXITCODE -ne 0) { throw "Failed to create Firefox extension ZIP" }
-Remove-Item $ExtStage -Recurse -Force
+python packaging\build_extensions.py --version "$Version"
+if ($LASTEXITCODE -ne 0) { throw "Failed to validate/build browser extension ZIPs" }
 
 if (-not $SkipInstaller) {
     $isccCmd = Get-Command "iscc.exe" -ErrorAction SilentlyContinue

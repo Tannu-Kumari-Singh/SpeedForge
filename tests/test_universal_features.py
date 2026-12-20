@@ -260,7 +260,9 @@ def test_install_and_uninstall_native_host_files(tmp_path):
 
 
 def test_extension_manifest_and_privacy_policy():
-    manifest = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
+    manifest = json.loads(
+        (ROOT / "extension" / "targets" / "chromium" / "manifest.json").read_text(encoding="utf-8")
+    )
     assert "nativeMessaging" in manifest["permissions"]
     assert "downloads" in manifest["permissions"]
     assert "webRequest" in manifest["optional_permissions"]
@@ -268,8 +270,11 @@ def test_extension_manifest_and_privacy_policy():
     assert "SpeedForge" in manifest["name"]
     assert manifest["version"] == "1.2.0"
 
-    ff_manifest = json.loads((ROOT / "extension" / "manifest.firefox.json").read_text(encoding="utf-8"))
+    ff_manifest = json.loads(
+        (ROOT / "extension" / "targets" / "firefox" / "manifest.json").read_text(encoding="utf-8")
+    )
     assert ff_manifest["browser_specific_settings"]["gecko"]["id"] == DEFAULT_FIREFOX_EXTENSION_ID
+    assert ff_manifest["browser_specific_settings"]["gecko"]["data_collection_permissions"]["required"] == ["none"]
     assert ff_manifest["background"]["scripts"] == ["background.js"]
     assert (ROOT / "PRIVACY.md").exists()
 

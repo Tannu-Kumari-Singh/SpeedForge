@@ -134,12 +134,14 @@ def test_companion_entrypoint_and_packaging_are_isolated():
     assert "{{C4D8E2B1-7A3F-4B9E-8C12-9A5D3E7F2B10}" in comp_iss
 
     ext_dir = ROOT / "extension"
-    assert (ext_dir / "setup.html").is_file()
-    assert (ext_dir / "setup.js").is_file()
-    assert (ext_dir / "batch.html").is_file()
-    assert (ext_dir / "batch.js").is_file()
-    assert (ext_dir / "manifest.firefox.json").is_file()
-    popup_js = (ext_dir / "popup.js").read_text(encoding="utf-8")
-    batch_js = (ext_dir / "batch.js").read_text(encoding="utf-8")
+    common_dir = ext_dir / "common"
+    assert (common_dir / "setup.html").is_file()
+    assert (common_dir / "setup.js").is_file()
+    assert (common_dir / "batch.html").is_file()
+    assert (common_dir / "batch.js").is_file()
+    assert (ext_dir / "targets" / "chromium" / "manifest.json").is_file()
+    assert (ext_dir / "targets" / "firefox" / "manifest.json").is_file()
+    popup_js = (common_dir / "popup.js").read_text(encoding="utf-8")
+    batch_js = (common_dir / "batch.js").read_text(encoding="utf-8")
     assert "function escHtml" in popup_js
     assert "function escHtml" in batch_js

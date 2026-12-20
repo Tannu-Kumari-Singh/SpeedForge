@@ -39,7 +39,7 @@ flowchart LR
 | **Resilience & Disk Speed** | NTFS `FSCTL_SET_SPARSE` instant pre-allocation, crash-safe atomic `.part.meta.json` resume, offline watchdog, and presigned-URL expiry refresh (`403`/`410`) |
 | **HTTP Transports** | `aiohttp` (HTTP/1.1), `httpx` + `h2` (HTTP/2), and `curl_cffi` (browser TLS impersonation) |
 | **Desktop App & Tray** | Native Windows **Warm Editorial** UI (`SpeedForgeGUI.exe` / `--tray`) with Save-As destination confirmation, live throughput sparkline, folder memory, clipboard link watcher, and Windows startup toggle (`--autostart`) |
-| **Browser Extension & Web UI** | Official [Microsoft Edge Add-on](https://microsoftedge.microsoft.com/addons/detail/kleflgkjpejdnlpfolgieaendghjpncf), Chromium MV3, and **Firefox** (`manifest.firefox.json`) + optional **Media Stream Sniffer**, **Batch Link Grabber**, per-job adapter selection, and localhost SSE dashboard at `http://127.0.0.1:9742` |
+| **Browser Extension & Web UI** | Official [Microsoft Edge Add-on](https://microsoftedge.microsoft.com/addons/detail/kleflgkjpejdnlpfolgieaendghjpncf), Chromium MV3, and **Firefox** (`extension/targets/firefox/manifest.json`) + optional **Media Stream Sniffer**, **Batch Link Grabber**, per-job adapter selection, and localhost SSE dashboard at `http://127.0.0.1:9742` |
 | **Streams, Media & Torrents** | Multi-interface HLS (`.m3u8`) and DASH (`.mpd`) downloader (with one-click `ffmpeg` helper for muxing), `yt-dlp` extraction (`--extract-media`), and optional BitTorrent / `magnet:?` (`libtorrent`) |
 | **Scheduling & Automation** | **Night-Mode Scheduler**, Zip-Slip-safe archive extraction (`--extract`), Windows notifications (`--notify`), `--power-action sleep\|shutdown`, SHA-256 verification (`--sha256`), and in-app / CLI GitHub release auto-updater (`--check-update`) |
 
@@ -198,8 +198,8 @@ dual_dl_core/         Backwards-compatible facade & module aliases
 speedforge_companion.py Standalone slim Companion entrypoint (bridge + core + yt-dlp)
 dual_dl.py            CLI / compatibility entrypoint
 speedforge_gui.py     GUI / Tray entrypoint
-extension/            Chromium MV3 & Firefox extension (popup, setup, options, batch.html/.js, manifest.firefox.json)
-packaging/            PyInstaller specs, Inno Setup scripts, winget/ & winget-companion/ manifests
+extension/            Shared extension UI/logic (common/) + per-browser manifests (targets/chromium, targets/firefox)
+packaging/            build_extensions.py, PyInstaller specs, Inno Setup scripts, winget/ & winget-companion/ manifests
 ```
 
 ---
