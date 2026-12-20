@@ -38,10 +38,10 @@ flowchart LR
 | **Multi-Interface Bonding** | Simultaneous IPv4 + optional `--ipv6` bonding across Wi-Fi, Ethernet, and USB RNDIS/tethering adapters, plus multi-mirror bonding (`--mirror`) |
 | **Resilience & Disk Speed** | NTFS `FSCTL_SET_SPARSE` instant pre-allocation, crash-safe atomic `.part.meta.json` resume, offline watchdog, and presigned-URL expiry refresh (`403`/`410`) |
 | **HTTP Transports** | `aiohttp` (HTTP/1.1), `httpx` + `h2` (HTTP/2), and `curl_cffi` (browser TLS impersonation) |
-| **Desktop App & Tray** | Native Windows dark UI (`SpeedForgeGUI.exe` / `--tray`) with Save-As destination confirmation, live throughput sparkline, folder memory, and clipboard link watcher |
-| **Browser Extension & Web UI** | Official [Microsoft Edge Add-on](https://microsoftedge.microsoft.com/addons/detail/kleflgkjpejdnlpfolgieaendghjpncf) (and Chromium MV3 support) + localhost SSE dashboard at `http://127.0.0.1:9742` |
-| **Streams, Media & Torrents** | Multi-interface HLS (`.m3u8`) and DASH (`.mpd`) downloader (`ffmpeg` muxing), `yt-dlp` extraction (`--extract-media`), and optional BitTorrent / `magnet:?` (`libtorrent`) |
-| **Post-Download Automation** | Zip-Slip-safe archive extraction (`--extract`), Windows notifications (`--notify`), `--power-action sleep\|shutdown`, SHA-256 verification (`--sha256`), and GitHub release checks (`--check-update`) |
+| **Desktop App & Tray** | Native Windows **Warm Editorial** UI (`SpeedForgeGUI.exe` / `--tray`) with Save-As destination confirmation, live throughput sparkline, folder memory, clipboard link watcher, and Windows startup toggle (`--autostart`) |
+| **Browser Extension & Web UI** | Official [Microsoft Edge Add-on](https://microsoftedge.microsoft.com/addons/detail/kleflgkjpejdnlpfolgieaendghjpncf), Chromium MV3, and **Firefox** (`manifest.firefox.json`) + optional **Media Stream Sniffer**, **Batch Link Grabber**, per-job adapter selection, and localhost SSE dashboard at `http://127.0.0.1:9742` |
+| **Streams, Media & Torrents** | Multi-interface HLS (`.m3u8`) and DASH (`.mpd`) downloader (with one-click `ffmpeg` helper for muxing), `yt-dlp` extraction (`--extract-media`), and optional BitTorrent / `magnet:?` (`libtorrent`) |
+| **Scheduling & Automation** | **Night-Mode Scheduler**, Zip-Slip-safe archive extraction (`--extract`), Windows notifications (`--notify`), `--power-action sleep\|shutdown`, SHA-256 verification (`--sha256`), and in-app / CLI GitHub release auto-updater (`--check-update`) |
 
 ---
 
@@ -63,6 +63,12 @@ Download **`SpeedForge-Setup-*-win64.exe`** (or Portable ZIP) from [GitHub Relea
 - Launch **SpeedForge** (`SpeedForgeGUI.exe`) for the standalone Desktop Window + Save-As modal + System Tray, or
 - Use `SpeedForge.exe` in PowerShell / Command Prompt for CLI downloads & scripting.
 
+#### Option C: Install via PyPI (`pip`)
+```powershell
+pip install speedforge
+```
+Then run `speedforge --list-interfaces` or launch the desktop app with `speedforge-gui`.
+
 *(Both Companion and Full Desktop/CLI can safely coexist on the same Windows PC without breaking Native Messaging.)*
 
 See [PRIVACY.md](PRIVACY.md) for extension permissions and local-only data handling details.
@@ -82,7 +88,7 @@ SpeedForge runs a private HTTP/SSE server on `http://127.0.0.1:9742` so your bro
   - With **Native Messaging** installed, your Edge/Chrome extension automatically retrieves the token (`com.dualdl.host`) and even wakes up the daemon if it isn't running.
   - Clicking **Web UI** in the Desktop app (or running `--tray --open-browser`) opens `http://127.0.0.1:9742/#token=...` and authenticates automatically.
 - **If Edge or the Web Dashboard ever prompts for a token:**
-  1. **Easiest fix:** Open `SpeedForgeGUI.exe` → **Settings** → **Install Chrome & Edge Native Host**, then reopen the extension popup.
+  1. **Easiest fix:** Open `SpeedForgeGUI.exe` → **Settings** → **Install Browser Native Host (Edge/Chrome/Firefox)**, then reopen the extension popup.
   2. **Manual fallback:** Run `SpeedForge.exe --server` (which prints both the dashboard link and token), or copy the `"token"` field from `%USERPROFILE%\.dual_dl\server_token.json`.
 
 ---
@@ -170,12 +176,13 @@ speedforge_core/      Headless download engine (zero rich / tkinter / pystray im
   ├── batch.py        Batch queue parser & multi-job runner
   ├── post_actions.py Zip-Slip-safe extraction, notifications, sleep/shutdown
   ├── settings.py     Persistent settings & folder validation
+  ├── time_schedule.py Night-mode download window scheduler
   ├── progress.py     Headless ProgressReporter / ProgressBar interfaces
   └── updater.py      GitHub Releases version check & SHA-256 verification
 
 speedforge_bridge/    Local HTTP/SSE daemon & browser integration (no tkinter / rich)
   ├── server.py       Authenticated 127.0.0.1:9742 REST + SSE server
-  ├── native_host.py  Chrome/Edge stdio Native Messaging host (com.dualdl.host)
+  ├── native_host.py  Chrome/Edge/Firefox stdio Native Messaging host (com.dualdl.host)
   └── web_ui/         Single-page Web Dashboard (index.html)
 
 speedforge_desktop/   Native Windows GUI & tray (tkinter + pystray + Pillow)
@@ -191,8 +198,8 @@ dual_dl_core/         Backwards-compatible facade & module aliases
 speedforge_companion.py Standalone slim Companion entrypoint (bridge + core + yt-dlp)
 dual_dl.py            CLI / compatibility entrypoint
 speedforge_gui.py     GUI / Tray entrypoint
-extension/            Chromium Manifest V3 browser extension + onboarding setup.html
-packaging/            PyInstaller specs (dual_dl.spec, companion.spec) & Inno Setup scripts
+extension/            Chromium MV3 & Firefox extension (popup, setup, options, batch.html/.js, manifest.firefox.json)
+packaging/            PyInstaller specs, Inno Setup scripts, winget/ & winget-companion/ manifests
 ```
 
 ---
