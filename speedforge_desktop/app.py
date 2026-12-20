@@ -20,22 +20,33 @@ from speedforge_core.storage import compute_sha256
 from speedforge_core.time_schedule import is_within_schedule
 
 from .dialogs import (
+    ACCENT_AMBER,
     ACCENT_BLUE,
     ACCENT_GREEN,
+    ACCENT_RED,
+    ACCENT_RED_SOFT,
+    BG_CANVAS,
     BG_CARD,
     BG_DARK,
+    BG_HOVER,
     BG_INPUT,
+    BG_WELL,
     BORDER_COLOR,
+    BTN_PRIMARY,
+    BTN_PRIMARY_TEXT,
     FG_MUTED,
     FG_TEXT,
     NewDownloadDialog,
     SettingsDialog,
     _configure_dark_ttk_styles,
     apply_dark_titlebar,
+    bind_wraplength,
     browse_folder_dialog,
     enable_windows_dpi_awareness,
     format_bytes,
     format_speed,
+    make_primary_button,
+    make_secondary_button,
 )
 
 
@@ -164,147 +175,197 @@ class SpeedForgeDesktopApp:
 
         self._root = root
         enable_windows_dpi_awareness()
-        root.title(f"{APP_NAME} v{APP_VERSION} — Wi-Fi + 5G Download Combiner")
-        root.geometry("980x620")
-        root.minsize(780, 480)
-        root.configure(bg=BG_DARK)
+        root.title(f"{APP_NAME} v{APP_VERSION} — Multi-Interface Downloader")
+        root.geometry("1020x660")
+        root.minsize(780, 500)
+        root.configure(bg=BG_CANVAS)
         apply_dark_titlebar(root)
         _configure_dark_ttk_styles(root)
 
-        # Top header bar
-        hdr = tk.Frame(root, bg=BG_DARK)
-        hdr.pack(fill=tk.X, padx=16, pady=(12, 8))
+        with contextlib.suppress(Exception):
+            from PIL import ImageTk
+            from .tray import create_tray_icon_image
 
-        brand_left = tk.Frame(hdr, bg=BG_DARK)
+            self._win_icon = ImageTk.PhotoImage(create_tray_icon_image(64))
+            root.iconphoto(True, self._win_icon)
+
+        # Top Warm Editorial header bar
+        hdr = tk.Frame(root, bg=BG_CANVAS)
+        hdr.pack(fill=tk.X, padx=18, pady=(14, 10))
+
+        brand_left = tk.Frame(hdr, bg=BG_CANVAS)
         brand_left.pack(side=tk.LEFT)
         tk.Label(
             brand_left,
+            text="SF",
+            bg=BTN_PRIMARY,
+            fg=BTN_PRIMARY_TEXT,
+            font=("Segoe UI", 10, "bold"),
+            padx=9,
+            pady=4,
+        ).pack(side=tk.LEFT, padx=(0, 10))
+        tk.Label(
+            brand_left,
             text=f"{APP_NAME}",
-            bg=BG_DARK,
+            bg=BG_CANVAS,
             fg=FG_TEXT,
-            font=("Segoe UI", 16, "bold"),
+            font=("Segoe UI", 15, "bold"),
         ).pack(side=tk.LEFT)
         tk.Label(
             brand_left,
             text=f"v{APP_VERSION} • Multi-Interface Bonding",
-            bg=BG_DARK,
+            bg=BG_CANVAS,
             fg=FG_MUTED,
-            font=("Segoe UI", 10),
-        ).pack(side=tk.LEFT, padx=(10, 0), pady=(4, 0))
+            font=("Segoe UI", 9),
+        ).pack(side=tk.LEFT, padx=(10, 0), pady=(3, 0))
+
+        speed_pill = tk.Frame(
+            hdr, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER_COLOR
+        )
+        speed_pill.pack(side=tk.RIGHT)
+        self._speed_dot_canvas = tk.Canvas(
+            speed_pill, width=14, height=14, bg=BG_CARD, highlightthickness=0
+        )
+        self._speed_dot_canvas.pack(side=tk.LEFT, padx=(10, 4), pady=6)
+        self._speed_dot_id = self._speed_dot_canvas.create_oval(3, 3, 11, 11, fill=FG_MUTED, outline="")
 
         self._speed_var = tk.StringVar(value="0.0 MB/s (0 Mbps)")
         tk.Label(
-            hdr,
+            speed_pill,
             textvariable=self._speed_var,
             bg=BG_CARD,
-            fg=ACCENT_BLUE,
-            font=("Segoe UI", 12, "bold"),
-            padx=12,
-            pady=4,
+            fg=FG_TEXT,
+            font=("Consolas", 11, "bold"),
+            padx=10,
+            pady=5,
         ).pack(side=tk.RIGHT)
 
-        # Adapter + folder strip
-        info_bar = tk.Frame(root, bg=BG_CARD)
-        info_bar.pack(fill=tk.X, padx=16, pady=(0, 8))
+        # Adapter + default folder strip
+        info_bar = tk.Frame(
+            root, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER_COLOR
+        )
+        info_bar.pack(fill=tk.X, padx=18, pady=(0, 10))
         self._ifaces_var = tk.StringVar(value="Detecting active network interfaces...")
-        tk.Label(
+        iface_lbl = tk.Label(
             info_bar,
             textvariable=self._ifaces_var,
             bg=BG_CARD,
             fg=FG_MUTED,
             font=("Segoe UI", 9),
             anchor="w",
-            padx=10,
-            pady=6,
-        ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+            padx=12,
+            pady=7,
+        )
+        iface_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        bind_wraplength(iface_lbl, min_width=220, pad=280)
 
         self._default_dir_var = tk.StringVar(value=f"Save Folder: {self.server.download_dir}")
         tk.Label(
             info_bar,
             textvariable=self._default_dir_var,
             bg=BG_CARD,
-            fg=ACCENT_GREEN,
+            fg=FG_TEXT,
             font=("Segoe UI", 9),
-            padx=10,
-            pady=6,
+            padx=12,
+            pady=7,
         ).pack(side=tk.RIGHT)
 
         # Toolbar
-        tb = tk.Frame(root, bg=BG_DARK)
-        tb.pack(fill=tk.X, padx=16, pady=(0, 8))
+        tb = tk.Frame(root, bg=BG_CANVAS)
+        tb.pack(fill=tk.X, padx=18, pady=(0, 10))
 
-        def mk_btn(text: str, cmd, *, bg=BG_CARD, fg=FG_TEXT, bold=False):
-            b = tk.Button(
+        def _pack_left(btn):
+            btn.pack(side=tk.LEFT, padx=(0, 6))
+            return btn
+
+        _pack_left(make_primary_button(tb, "+ Add URL", lambda: self.open_add_dialog(), padx=12, pady=5, bold=True))
+        _pack_left(make_secondary_button(tb, "Change Folder...", self._change_default_folder, padx=10, pady=5))
+        _pack_left(make_secondary_button(tb, "Pause", self._pause_selected, padx=10, pady=5))
+        _pack_left(make_secondary_button(tb, "Resume", self._resume_selected, padx=10, pady=5))
+        _pack_left(make_secondary_button(tb, "Open Folder", self._open_selected_folder, padx=10, pady=5))
+        _pack_left(
+            make_secondary_button(
                 tb,
-                text=text,
-                command=cmd,
-                bg=bg,
-                fg=fg,
-                activebackground=BORDER_COLOR,
-                activeforeground=FG_TEXT,
-                relief="flat",
-                font=("Segoe UI", 9, "bold" if bold else "normal"),
-                padx=12,
+                "Remove",
+                self._remove_selected,
+                padx=10,
                 pady=5,
-                cursor="hand2",
+                bg=ACCENT_RED_SOFT,
+                fg=ACCENT_RED,
+                hover_bg="#FEE2E2",
+                border="#FECACA",
             )
-            b.pack(side=tk.LEFT, padx=(0, 6))
-            return b
+        )
+        _pack_left(make_secondary_button(tb, "Settings", lambda: SettingsDialog(root, self), padx=10, pady=5))
 
-        mk_btn("+ Add URL", lambda: self.open_add_dialog(), bg=ACCENT_GREEN, fg="#052e16", bold=True)
-        mk_btn("Change Folder...", self._change_default_folder)
-        mk_btn("Pause", self._pause_selected)
-        mk_btn("Resume", self._resume_selected)
-        mk_btn("Open Folder", self._open_selected_folder)
-        mk_btn("Remove", self._remove_selected, bg="#3f1d28", fg="#fca5a5")
-        mk_btn("Settings", lambda: SettingsDialog(root, self))
-
-        tk.Button(
+        make_secondary_button(
             tb,
-            text="Web UI",
-            command=lambda: webbrowser.open(self.dashboard_url()),
-            bg=BG_DARK,
-            fg=ACCENT_BLUE,
-            relief="flat",
-            font=("Segoe UI", 9, "underline"),
-            cursor="hand2",
+            "Web UI ↗",
+            lambda: webbrowser.open(self.dashboard_url()),
+            padx=10,
+            pady=5,
+            bg=BG_INPUT,
         ).pack(side=tk.RIGHT)
 
-        # Live throughput sparkline canvas
-        self._canvas = tk.Canvas(
-            root, height=64, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER_COLOR
+        # Live throughput sparkline card
+        spark_card = tk.Frame(
+            root, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER_COLOR
         )
-        self._canvas.pack(fill=tk.X, padx=16, pady=(0, 8))
+        spark_card.pack(fill=tk.X, padx=18, pady=(0, 10))
+        self._canvas = tk.Canvas(spark_card, height=72, bg=BG_CARD, highlightthickness=0)
+        self._canvas.pack(fill=tk.X, padx=8, pady=6)
 
-        # Queue Treeview
-        tree_wrap = ttk.Frame(root)
-        tree_wrap.pack(fill=tk.BOTH, expand=True, padx=16, pady=(0, 8))
+        # Queue Treeview inside bordered white card
+        tree_wrap = tk.Frame(
+            root, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER_COLOR
+        )
+        tree_wrap.pack(fill=tk.BOTH, expand=True, padx=18, pady=(0, 10))
+        tree_wrap.rowconfigure(0, weight=1)
+        tree_wrap.columnconfigure(0, weight=1)
 
         cols = ("filename", "status", "progress", "size", "speed", "folder")
         self._tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", selectmode="browse")
         headings = {
-            "filename": ("File Name", 250, "w"),
-            "status": ("Status", 100, "center"),
-            "progress": ("Progress", 80, "e"),
-            "size": ("Size", 110, "e"),
-            "speed": ("Speed", 105, "e"),
-            "folder": ("Save Folder", 250, "w"),
+            "filename": ("FILE NAME", 250, 160, True, "w"),
+            "status": ("STATUS", 104, 84, False, "center"),
+            "progress": ("PROGRESS", 80, 68, False, "e"),
+            "size": ("SIZE", 116, 92, False, "e"),
+            "speed": ("SPEED", 102, 82, False, "e"),
+            "folder": ("SAVE FOLDER", 240, 140, True, "w"),
         }
-        for key, (title, width, anchor) in headings.items():
+        for key, (title, width, minw, stretch, anchor) in headings.items():
             self._tree.heading(key, text=title)
-            self._tree.column(key, width=width, anchor=anchor)  # type: ignore[arg-type]
+            self._tree.column(key, width=width, minwidth=minw, stretch=stretch, anchor=anchor)  # type: ignore[arg-type]
 
-        scroll = ttk.Scrollbar(tree_wrap, orient=tk.VERTICAL, command=self._tree.yview)
-        self._tree.configure(yscrollcommand=scroll.set)
-        self._tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self._tree.tag_configure("completed", foreground=ACCENT_GREEN)
+        self._tree.tag_configure("failed", foreground=ACCENT_RED)
+        self._tree.tag_configure("awaiting_save", foreground=ACCENT_AMBER)
+        self._tree.tag_configure("paused", foreground=FG_MUTED)
+        self._tree.tag_configure("waiting_schedule", foreground=FG_MUTED)
+        self._tree.tag_configure("downloading", foreground=FG_TEXT)
+
+        v_scroll = ttk.Scrollbar(tree_wrap, orient=tk.VERTICAL, command=self._tree.yview)
+        h_scroll = ttk.Scrollbar(tree_wrap, orient=tk.HORIZONTAL, command=self._tree.xview)
+        self._tree.configure(yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
+        self._tree.grid(row=0, column=0, sticky="nsew")
+        v_scroll.grid(row=0, column=1, sticky="ns")
+        h_scroll.grid(row=1, column=0, sticky="ew")
 
         self._tree.bind("<Double-1>", lambda _e: self._open_selected_folder())
         self._tree.bind("<<TreeviewSelect>>", lambda _e: self._update_inspector())
         self._tree.bind("<Button-3>", self._on_tree_right_click)
 
         # Context menu for selected job
-        self._job_menu = tk.Menu(root, tearoff=0, bg=BG_CARD, fg=FG_TEXT, activebackground=BORDER_COLOR)
+        self._job_menu = tk.Menu(
+            root,
+            tearoff=0,
+            bg=BG_CARD,
+            fg=FG_TEXT,
+            activebackground=BG_HOVER,
+            activeforeground=FG_TEXT,
+            relief="flat",
+            bd=1,
+        )
         self._job_menu.add_command(label="Open File", command=self._open_selected_file)
         self._job_menu.add_command(label="Open Containing Folder", command=self._open_selected_folder)
         self._job_menu.add_command(label="Copy Download URL", command=self._copy_selected_url)
@@ -317,44 +378,58 @@ class SpeedForgeDesktopApp:
 
         # Live per-adapter inspector card
         insp = tk.Frame(root, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER_COLOR)
-        insp.pack(fill=tk.X, padx=16, pady=(0, 8))
+        insp.pack(fill=tk.X, padx=18, pady=(0, 8))
+        tk.Label(
+            insp,
+            text="LIVE ADAPTER INSPECTOR",
+            bg=BG_CARD,
+            fg=FG_MUTED,
+            font=("Segoe UI", 7, "bold"),
+            anchor="w",
+            padx=12,
+        ).pack(fill=tk.X, pady=(6, 0))
         self._inspector_title = tk.StringVar(
             value="Select a download above to inspect per-adapter (Wi-Fi / 5G) speeds"
         )
         self._inspector_detail = tk.StringVar(value="")
-        tk.Label(
+        insp_head_lbl = tk.Label(
             insp,
             textvariable=self._inspector_title,
             bg=BG_CARD,
             fg=FG_TEXT,
             font=("Segoe UI", 9, "bold"),
             anchor="w",
-            padx=10,
-            pady=2,
-        ).pack(fill=tk.X, pady=(4, 0))
-        tk.Label(
+            padx=12,
+            pady=1,
+        )
+        insp_head_lbl.pack(fill=tk.X, pady=(2, 0))
+        bind_wraplength(insp_head_lbl, min_width=320, pad=30)
+
+        insp_det_lbl = tk.Label(
             insp,
             textvariable=self._inspector_detail,
             bg=BG_CARD,
-            fg=ACCENT_BLUE,
-            font=("Segoe UI", 9),
+            fg=FG_MUTED,
+            font=("Consolas", 9),
             anchor="w",
-            padx=10,
-            pady=2,
-        ).pack(fill=tk.X, pady=(0, 4))
+            padx=12,
+            pady=1,
+        )
+        insp_det_lbl.pack(fill=tk.X, pady=(0, 6))
+        bind_wraplength(insp_det_lbl, min_width=320, pad=30)
 
         # Footer
-        foot = tk.Frame(root, bg=BG_DARK)
-        foot.pack(fill=tk.X, padx=16, pady=(0, 10))
+        foot = tk.Frame(root, bg=BG_CANVAS)
+        foot.pack(fill=tk.X, padx=18, pady=(0, 12))
         self._status_footer = tk.StringVar(
             value=f"Extension API: http://{self.server.host}:{self.server.port}"
         )
         tk.Label(
-            foot, textvariable=self._status_footer, bg=BG_DARK, fg=FG_MUTED, font=("Segoe UI", 9), anchor="w"
+            foot, textvariable=self._status_footer, bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 8), anchor="w"
         ).pack(side=tk.LEFT)
         self._sched_var = tk.StringVar(value="")
         tk.Label(
-            foot, textvariable=self._sched_var, bg=BG_DARK, fg=ACCENT_GREEN, font=("Segoe UI", 9), anchor="e"
+            foot, textvariable=self._sched_var, bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 8), anchor="e"
         ).pack(side=tk.RIGHT)
 
         root.protocol("WM_DELETE_WINDOW", self._on_close_button)
@@ -659,8 +734,14 @@ class SpeedForgeDesktopApp:
 
         # Update speed + interface bar
         jobs = sorted(self.server.jobs.values(), key=lambda j: j.created_at, reverse=True)
+        active_dl = any(j.status == "downloading" for j in jobs)
         total_bps = sum(j.speed_bps for j in jobs if j.status == "downloading")
         self._speed_var.set(f"{format_speed(total_bps)} ({(total_bps * 8) / 1e6:.0f} Mbps)")
+        if hasattr(self, "_speed_dot_canvas"):
+            with contextlib.suppress(Exception):
+                self._speed_dot_canvas.itemconfig(
+                    self._speed_dot_id, fill=ACCENT_GREEN if active_dl else FG_MUTED
+                )
         self._default_dir_var.set(f"Save Folder: {self.server.download_dir}")
 
         ifaces = self.server._get_candidates()
@@ -669,11 +750,14 @@ class SpeedForgeDesktopApp:
         else:
             self._ifaces_var.set("No active adapters detected")
 
-        # Update sparkline canvas
+        # Update monochrome editorial area + line sparkline canvas
         self._speed_history.append(total_bps)
         w = max(200, self._canvas.winfo_width())
         h = max(40, self._canvas.winfo_height())
         self._canvas.delete("all")
+        for frac in (0.33, 0.66):
+            gy = int(4 + frac * (h - 10))
+            self._canvas.create_line(4, gy, w - 4, gy, fill=BG_WELL, width=1)
         max_bps = max(1024 * 1024, max(self._speed_history))
         pts: list[float] = []
         n_samples = len(self._speed_history)
@@ -682,9 +766,11 @@ class SpeedForgeDesktopApp:
             y = (h - 6) - (bps / max_bps) * (h - 14)
             pts.extend((x, y))
         if len(pts) >= 4:
-            self._canvas.create_line(*pts, fill=ACCENT_BLUE, width=2, smooth=True)
+            poly_pts = [*pts, pts[-2], h - 4, pts[0], h - 4]
+            self._canvas.create_polygon(*poly_pts, fill=BG_WELL, outline="")
+            self._canvas.create_line(*pts, fill=FG_TEXT, width=2)
 
-        # Sync Treeview rows preserving selection
+        # Sync Treeview rows preserving selection & semantic status color tags
         selected = self._selected_job_id()
         existing_ids = set(self._tree.get_children())
         wanted_ids = [j.id for j in jobs]
@@ -700,11 +786,14 @@ class SpeedForgeDesktopApp:
                 format_speed(d["speed_bps"]) if d["status"] == "downloading" else "-",
                 d["save_dir"],
             )
+            tag = (d["status"],) if d["status"] in (
+                "completed", "failed", "awaiting_save", "paused", "waiting_schedule", "downloading"
+            ) else ()
             if job.id in existing_ids:
-                self._tree.item(job.id, values=vals)
+                self._tree.item(job.id, values=vals, tags=tag)
                 self._tree.move(job.id, "", pos)
             else:
-                self._tree.insert("", pos, iid=job.id, values=vals)
+                self._tree.insert("", pos, iid=job.id, values=vals, tags=tag)
         if selected and selected in wanted_ids:
             with contextlib.suppress(Exception):
                 self._tree.selection_set(selected)

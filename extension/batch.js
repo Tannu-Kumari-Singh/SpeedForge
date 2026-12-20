@@ -34,11 +34,23 @@ function getVisibleLinks() {
   });
 }
 
+function setStatusMsg(text, color = "#6E6962", withSetupLink = false) {
+  const msg = document.getElementById("statusMsg");
+  msg.style.color = color;
+  msg.textContent = text;
+  if (withSetupLink && chrome?.runtime?.getURL) {
+    const linkBtn = document.createElement("button");
+    linkBtn.textContent = "Open Setup Guide";
+    linkBtn.onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL("setup.html") });
+    msg.appendChild(linkBtn);
+  }
+}
+
 function renderList() {
   const box = document.getElementById("linksBox");
   const visible = getVisibleLinks();
   if (!visible.length) {
-    box.innerHTML = '<div class="row" style="color:#94a3b8;">No matching http/https links found.</div>';
+    box.innerHTML = '<div class="row" style="color:#6E6962;">No matching http/https links found.</div>';
     document.getElementById("queueBtn").textContent = `Queue Selected (${selectedUrls.size})`;
     return;
   }
@@ -68,7 +80,6 @@ function renderList() {
 async function scanLinks() {
   const meta = document.getElementById("pageMeta");
   const grantBtn = document.getElementById("grantBtn");
-  const msg = document.getElementById("statusMsg");
   if (!targetTabId) {
     meta.textContent = "No source tab specified.";
     return;
@@ -83,7 +94,7 @@ async function scanLinks() {
   }
   if (!hasPerm || !chrome.scripting?.executeScript) {
     grantBtn.style.display = "inline-block";
-    msg.textContent = 'Click "Allow Page Script & Scan" to extract downloadable links from the page.';
+    setStatusMsg('Click "Allow Page Script & Scan" to extract downloadable links from the page.');
     return;
   }
 
@@ -110,10 +121,10 @@ async function scanLinks() {
         selectedUrls.add(item.url);
       }
     }
-    msg.textContent = `Found ${allLinks.length} unique URLs (${selectedUrls.size} pre-selected downloadable files).`;
+    setStatusMsg(`Found ${allLinks.length} unique URLs (${selectedUrls.size} pre-selected downloadable files).`);
     renderList();
   } catch (err) {
-    msg.textContent = `Could not inspect tab: ${err.message}`;
+    setStatusMsg(`Could not inspect tab: ${err.message}`, "#B91C1C");
   }
 }
 
@@ -127,6 +138,11 @@ document.getElementById("grantBtn").addEventListener("click", async () => {
 for (const btn of document.querySelectorAll("button[data-preset]")) {
   btn.addEventListener("click", () => {
     activePreset = btn.getAttribute("data-preset") || "all";
+    for (const peer of document.querySelectorAll("button[data-preset]")) {
+      const isSelected = peer === btn;
+      peer.classList.toggle("active", isSelected);
+      peer.setAttribute("aria-pressed", String(isSelected));
+    }
     renderList();
   });
 }
@@ -145,17 +161,22 @@ document.getElementById("selectNoneBtn").addEventListener("click", () => {
 
 document.getElementById("queueBtn").addEventListener("click", async () => {
   const urls = Array.from(selectedUrls);
-  const msg = document.getElementById("statusMsg");
   if (!urls.length) {
-    msg.textContent = "Select at least one link first.";
+    setStatusMsg("Select at least one link first.", "#B91C1C");
     return;
   }
+  const btn = document.getElementById("queueBtn");
   const s = await chrome.storage.local.get({
     port: 9742,
     token: "",
     streamQuality: "best",
     disabledInterfaces: []
   });
+  if (!s.token) {
+    setStatusMsg("SpeedForge Companion is not paired yet.", "#B91C1C", true);
+    return;
+  }
+  btn.disabled = true;
   try {
     let allowedInterfaces;
     if ((s.disabledInterfaces || []).length) {
@@ -189,11 +210,12 @@ document.getElementById("queueBtn").addEventListener("click", async () => {
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
-    msg.style.color = "#22c55e";
-    msg.textContent = `Queued ${(data.jobs || []).length} download(s) in SpeedForge!`;
+    setStatusMsg(`Queued ${(data.jobs || []).length} download(s) in SpeedForge!`, "#059669");
   } catch (err) {
-    msg.style.color = "#ef4444";
-    msg.textContent = `Failed to queue batch: ${err.message}`;
+    const needsSetup = /failed to fetch|401/i.test(err.message);
+    setStatusMsg(`Failed to queue batch: ${err.message}`, "#B91C1C", needsSetup);
+  } finally {
+    btn.disabled = false;
   }
 });
 

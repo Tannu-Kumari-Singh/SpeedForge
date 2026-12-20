@@ -125,7 +125,7 @@ document.getElementById("saveManualBtn").addEventListener("click", async () => {
   const token = document.getElementById("manualToken").value.trim();
   const msg = document.getElementById("manualMsg");
   if (!token) {
-    msg.style.color = "#ef4444";
+    msg.style.color = "#B91C1C";
     msg.textContent = "Please paste a valid token.";
     return;
   }
@@ -134,7 +134,7 @@ document.getElementById("saveManualBtn").addEventListener("click", async () => {
     await chrome.storage.local.set({ port, token });
     await showReady(port, token, "manual");
   } catch (err) {
-    msg.style.color = "#ef4444";
+    msg.style.color = "#B91C1C";
     msg.textContent = `Connection failed: ${err.message}`;
   }
 });

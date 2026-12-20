@@ -6,102 +6,191 @@
   <title>SpeedForge Setup — Windows Companion Helper</title>
   <style>
     :root {
-      color-scheme: dark;
-      --bg: #090d16;
-      --card: #111827;
-      --card-2: #1e293b;
-      --border: #334155;
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --cyan: #38bdf8;
-      --green: #22c55e;
-      --amber: #f59e0b;
-      --red: #ef4444;
+      color-scheme: light;
+      --background: #F4EFEA;
+      --card: #FFFFFF;
+      --secondary: #FAF8F5;
+      --muted: #EBE5DC;
+      --muted-foreground: #6E6962;
+      --accent: #EAE3D9;
+      --foreground: #121212;
+      --primary: #0F0E0D;
+      --primary-foreground: #FFFFFF;
+      --border: #DFD7CE;
+      --emerald: #059669;
+      --emerald-soft: #ECFDF5;
+      --emerald-border: #A7F3D0;
+      --amber: #B45309;
+      --red: #B91C1C;
+      --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --shadow-xs: 0 1px 2px rgba(15, 14, 13, 0.04);
     }
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: radial-gradient(circle at top right, #0f1f3a 0%, var(--bg) 60%);
-      color: var(--text);
+      font-family: var(--font-sans);
+      background: var(--background);
+      color: var(--foreground);
       min-height: 100vh;
       display: grid;
       place-items: center;
       padding: 24px;
+      -webkit-font-smoothing: antialiased;
     }
     .wrap { width: 100%; max-width: 680px; }
     .card {
-      background: rgba(17, 24, 39, 0.94);
+      background: var(--card);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 24px;
-      margin-bottom: 16px;
+      padding: 26px;
+      box-shadow: var(--shadow-xs);
     }
-    .header { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+    .header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
     .logo {
-      width: 44px; height: 44px; border-radius: 11px;
-      background: linear-gradient(135deg, #0ea5e9, #22c55e);
-      display: grid; place-items: center;
-      font-weight: 900; color: #031525; font-size: 18px;
+      width: 44px;
+      height: 44px;
+      flex-shrink: 0;
+      border-radius: 11px;
+      background: var(--primary);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      color: var(--primary-foreground);
+      font-size: 17px;
+      letter-spacing: -0.02em;
     }
-    h1 { margin: 0; font-size: 22px; }
-    .sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
+    .eyebrow {
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted-foreground);
+      margin-bottom: 2px;
+    }
+    h1 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -0.025em; }
+    .sub { color: var(--muted-foreground); font-size: 13px; margin-top: 3px; }
     .status-pill {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 6px 12px; border-radius: 999px;
-      font-size: 13px; font-weight: 600;
-      background: var(--card-2); border: 1px solid var(--border);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      color: var(--foreground);
       margin-bottom: 16px;
     }
-    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--amber); }
-    .dot.ok { background: var(--green); box-shadow: 0 0 10px var(--green); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); flex-shrink: 0; }
+    .dot.ok { background: var(--emerald); }
     .step {
-      background: var(--card-2);
+      background: var(--secondary);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 14px 16px;
       margin-bottom: 12px;
     }
-    .step-title { font-weight: 700; font-size: 14px; margin-bottom: 6px; color: var(--cyan); }
-    .step p { margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.5; }
-    .btn-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-    button {
-      border: none; border-radius: 8px; cursor: pointer;
-      padding: 10px 16px; font-size: 13px; font-weight: 600;
-      background: var(--card-2); color: var(--text);
+    .step-title { font-weight: 700; font-size: 14px; margin-bottom: 6px; color: var(--foreground); }
+    .step p { margin: 0 0 10px; color: var(--muted-foreground); font-size: 13px; line-height: 1.5; }
+    .step code {
+      background: var(--card);
       border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--foreground);
     }
-    button:hover { filter: brightness(1.12); }
-    button.primary {
-      background: linear-gradient(135deg, var(--cyan), var(--green));
-      color: #031525; border: none;
-    }
-    details {
-      margin-top: 14px;
-      color: var(--muted);
+    .cli-pill {
+      background: #171717;
+      color: #FAF8F5;
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-family: var(--font-mono);
       font-size: 12px;
     }
-    summary { cursor: pointer; color: var(--cyan); font-weight: 600; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button {
+      border-radius: 8px;
+      cursor: pointer;
+      padding: 9px 15px;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      background: var(--card);
+      color: var(--foreground);
+      border: 1px solid var(--border);
+      transition: background-color 0.15s ease;
+    }
+    button:hover:not(:disabled) { background: var(--accent); }
+    button:focus-visible, summary:focus-visible, input:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
+    }
+    button.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-foreground);
+    }
+    button.primary:hover:not(:disabled) { background: #262422; }
+    details {
+      margin-top: 14px;
+      color: var(--muted-foreground);
+      font-size: 12.5px;
+    }
+    summary { cursor: pointer; color: var(--foreground); font-weight: 600; }
     input {
-      width: 100%; padding: 8px 10px; margin: 8px 0;
-      border-radius: 7px; border: 1px solid var(--border);
-      background: #0b1220; color: var(--text); font-size: 13px;
+      width: 100%;
+      padding: 8px 10px;
+      margin: 7px 0;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--foreground);
+      font-family: var(--font-sans);
+      font-size: 13px;
     }
+    input:focus { outline: none; border-color: var(--primary); background: var(--card); }
     .ready-box { display: none; }
-    .iface-list {
-      background: #0b1220; border: 1px solid var(--border);
-      border-radius: 8px; padding: 10px 12px; margin: 10px 0 14px;
-      font-size: 13px; color: var(--text);
+    .ready-banner {
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      color: var(--emerald);
+      font-size: 14px;
+      font-weight: 700;
+      padding: 10px 14px;
+      border-radius: 10px;
+      margin-bottom: 10px;
     }
-    .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+    .iface-list {
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 11px 13px;
+      margin: 10px 0 14px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--foreground);
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .hint { font-size: 12px; color: var(--muted-foreground); margin-top: 8px; line-height: 1.45; }
+    @media (max-width: 540px) {
+      body { padding: 14px; }
+      .card { padding: 18px; }
+      .btn-row button { width: 100%; }
+    }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="card">
       <div class="header">
-        <div class="logo">SF</div>
+        <div class="logo" aria-hidden="true">SF</div>
         <div>
+          <div class="eyebrow">Onboarding Guide</div>
           <h1>SpeedForge Companion Setup</h1>
           <div class="sub">Combine Wi-Fi + 5G USB Tethering directly from your browser</div>
         </div>
@@ -113,7 +202,7 @@
       </div>
 
       <div id="setupSection">
-        <p style="font-size:13px;color:var(--muted);line-height:1.55;margin-top:0;">
+        <p style="font-size:13px;color:var(--muted-foreground);line-height:1.55;margin-top:0;">
           Browsers restrict extensions from bonding two separate network cards directly.
           Install the tiny <strong>SpeedForge Companion</strong> helper once on Windows — after that, SpeedForge connects and launches silently inside Chrome/Edge automatically.
         </p>
@@ -138,12 +227,12 @@
 
         <details>
           <summary>Advanced: Running SpeedForge from source or custom port?</summary>
-          <div style="margin-top:8px;">
-            If you launched the standalone engine manually (<code>python dual_dl.py --server</code>), paste the local bearer token here:
+          <div style="margin-top:10px;line-height:1.5;">
+            If you launched the standalone engine manually (<code class="cli-pill">python dual_dl.py --server</code>), paste the local bearer token here:
             <input type="number" id="manualPort" value="9742" min="1" max="65535" />
             <input type="password" id="manualToken" placeholder="Paste 64-char hex bearer token" />
             <div class="btn-row">
-              <button id="saveManualBtn">Connect Manually</button>
+              <button id="saveManualBtn" class="primary">Connect Manually</button>
               <button id="openOptionsBtn">Extension Settings</button>
             </div>
             <div id="manualMsg" class="hint"></div>
@@ -152,9 +241,7 @@
       </div>
 
       <div id="readySection" class="ready-box">
-        <div style="font-size:15px;font-weight:700;color:var(--green);margin-bottom:6px;">
-          Connected! Your extension is ready to combine speeds.
-        </div>
+        <div class="ready-banner">Connected! Your extension is ready to combine speeds.</div>
         <div id="modeNote" class="sub" style="margin-bottom:10px;"></div>
         <div id="ifaceList" class="iface-list">Detecting network adapters...</div>
         <div class="btn-row">

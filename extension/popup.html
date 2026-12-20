@@ -5,71 +5,147 @@
   <title>SpeedForge Download Manager</title>
   <style>
     :root {
-      color-scheme: dark;
-      --bg: #0f172a;
-      --card: #1e293b;
-      --border: #334155;
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --green: #22c55e;
-      --red: #ef4444;
-      --amber: #f59e0b;
+      color-scheme: light;
+      --background: #F4EFEA;
+      --card: #FFFFFF;
+      --secondary: #FAF8F5;
+      --muted: #EBE5DC;
+      --muted-foreground: #6E6962;
+      --accent: #EAE3D9;
+      --foreground: #121212;
+      --primary: #0F0E0D;
+      --primary-foreground: #FFFFFF;
+      --border: #DFD7CE;
+      --emerald: #059669;
+      --emerald-soft: #ECFDF5;
+      --emerald-border: #A7F3D0;
+      --red: #B91C1C;
+      --red-soft: #FEF2F2;
+      --red-border: #FECACA;
+      --amber: #B45309;
+      --amber-soft: #FFFBEB;
+      --amber-border: #FDE68A;
+      --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --shadow-xs: 0 1px 2px rgba(15, 14, 13, 0.04);
     }
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
     body {
       margin: 0;
       padding: 12px;
       width: 420px;
-      font-family: system-ui, -apple-system, Segoe UI, sans-serif;
-      background: var(--bg);
-      color: var(--text);
+      max-width: 100%;
+      font-family: var(--font-sans);
+      background: var(--background);
+      color: var(--foreground);
       font-size: 13px;
+      -webkit-font-smoothing: antialiased;
     }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
     .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
       margin-bottom: 10px;
+      padding-bottom: 9px;
+      border-bottom: 1px solid var(--border);
     }
-    .title { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; }
-    .badge {
+    .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .logo {
+      width: 24px;
+      height: 24px;
+      flex-shrink: 0;
+      border-radius: 6px;
+      background: var(--primary);
+      color: var(--primary-foreground);
       font-size: 11px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      letter-spacing: -0.02em;
+    }
+    .title {
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .badge {
+      font-size: 10.5px;
+      font-weight: 600;
       padding: 2px 8px;
       border-radius: 999px;
-      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted-foreground);
     }
-    .badge.online { background: rgba(34, 197, 94, 0.2); color: var(--green); }
-    .badge.offline { background: rgba(239, 68, 68, 0.2); color: var(--red); }
-    .header-links { display: flex; gap: 10px; align-items: center; }
+    .badge.online {
+      background: var(--emerald-soft);
+      border-color: var(--emerald-border);
+      color: var(--emerald);
+    }
+    .badge.offline {
+      background: var(--red-soft);
+      border-color: var(--red-border);
+      color: var(--red);
+    }
+    .header-links { display: flex; gap: 10px; align-items: center; flex-shrink: 0; }
+    a {
+      color: var(--foreground);
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    a:hover { text-decoration: underline; }
+    a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
+    }
     .controls {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 10px;
       padding: 8px 10px;
       margin-bottom: 8px;
+      box-shadow: var(--shadow-xs);
     }
+    .controls input[type="checkbox"] { accent-color: var(--primary); cursor: pointer; }
+    .speed-readout {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-weight: 700;
+      font-size: 12px;
+      color: var(--foreground);
+    }
+    .speed-readout.active { color: var(--emerald); }
     .add-bar {
       display: flex;
       gap: 6px;
       margin-bottom: 8px;
     }
     .add-bar input, .add-bar select {
-      padding: 6px 8px;
-      border-radius: 6px;
+      padding: 7px 9px;
+      border-radius: 8px;
       border: 1px solid var(--border);
-      background: #0b1220;
-      color: var(--text);
+      background: var(--card);
+      color: var(--foreground);
+      font-family: var(--font-sans);
       font-size: 12px;
+      min-width: 0;
     }
     .add-bar input { flex: 1; }
+    .add-bar select { width: 82px; flex-shrink: 0; }
     .ifaces {
       font-size: 11px;
-      color: var(--muted);
-      margin-bottom: 8px;
+      color: var(--muted-foreground);
+      margin-bottom: 6px;
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
@@ -78,25 +154,36 @@
     .iface-pill {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 5px;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 999px;
-      padding: 2px 8px;
-      color: var(--text);
+      padding: 3px 9px;
+      color: var(--foreground);
+      font-size: 11px;
       cursor: pointer;
+    }
+    .iface-pill input { accent-color: var(--primary); margin: 0; }
+    .popup-msg {
+      font-size: 11px;
+      color: var(--red);
+      margin-bottom: 6px;
+      display: none;
+      overflow-wrap: anywhere;
     }
     .media-card {
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 10px;
       padding: 8px 10px;
       margin-bottom: 8px;
+      box-shadow: var(--shadow-xs);
     }
     .media-hdr {
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 6px;
       margin-bottom: 6px;
       font-size: 11px;
     }
@@ -105,15 +192,16 @@
       justify-content: space-between;
       align-items: center;
       gap: 8px;
-      padding: 4px 0;
-      border-top: 1px solid rgba(51, 65, 85, 0.5);
+      padding: 5px 0;
+      border-top: 1px solid var(--border);
       font-size: 11px;
     }
     .media-label {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      max-width: 260px;
+      flex: 1;
+      min-width: 0;
     }
     .toolbar-row {
       display: flex;
@@ -121,80 +209,148 @@
       align-items: center;
       margin-bottom: 8px;
       font-size: 11px;
-      color: var(--muted);
+      color: var(--muted-foreground);
       gap: 6px;
+    }
+    #saveDirHint {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+      flex: 1;
     }
     .setup-card {
       background: var(--card);
-      border: 1px solid var(--accent);
+      border: 1px solid var(--border);
       border-radius: 10px;
       padding: 12px;
       margin-bottom: 10px;
+      box-shadow: var(--shadow-xs);
     }
-    .setup-card p { margin: 6px 0 10px; font-size: 12px; color: var(--muted); line-height: 1.45; }
+    .setup-card p { margin: 6px 0 10px; font-size: 12px; color: var(--muted-foreground); line-height: 1.45; }
     .token-box {
-      background: var(--card);
-      border: 1px solid var(--amber);
-      border-radius: 8px;
+      background: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      border-radius: 10px;
       padding: 10px;
       margin-bottom: 10px;
+    }
+    .token-box code {
+      background: #171717;
+      color: #FAF8F5;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
     }
     .token-box input {
       width: 100%;
       margin-top: 6px;
       margin-bottom: 6px;
       padding: 6px 8px;
-      border-radius: 6px;
+      border-radius: 7px;
       border: 1px solid var(--border);
-      background: #0b1220;
-      color: var(--text);
+      background: var(--card);
+      color: var(--foreground);
       font-size: 12px;
     }
     .jobs { display: flex; flex-direction: column; gap: 8px; max-height: 290px; overflow-y: auto; }
+    .jobs::-webkit-scrollbar { width: 6px; }
+    .jobs::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
     .job {
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 10px;
+      border-radius: 10px;
+      padding: 9px 10px;
+      box-shadow: var(--shadow-xs);
     }
-    .job-top { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
+    .job-top { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
     .job-name {
       font-weight: 600;
+      font-size: 12.5px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      max-width: 250px;
+      flex: 1;
+      min-width: 0;
     }
-    .job-status { font-size: 11px; color: var(--accent); text-transform: uppercase; font-weight: 600; }
+    .job-status {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--accent);
+      border: 1px solid var(--border);
+      color: var(--foreground);
+      flex-shrink: 0;
+    }
+    .job-status.completed { background: var(--emerald-soft); border-color: var(--emerald-border); color: var(--emerald); }
+    .job-status.failed { background: var(--red-soft); border-color: var(--red-border); color: var(--red); }
+    .job-status.paused, .job-status.awaiting_save, .job-status.waiting_schedule {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: var(--amber);
+    }
     .bar-bg {
       height: 6px;
-      background: #0b1220;
+      background: var(--muted);
       border-radius: 999px;
       overflow: hidden;
-      margin: 6px 0;
+      margin: 7px 0;
     }
-    .bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--green)); transition: width 0.25s; }
-    .job-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
-    .iface-split { font-size: 10px; color: var(--muted); margin-top: 4px; }
-    .job-actions { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+    .bar-fill { height: 100%; background: var(--primary); border-radius: 999px; transition: width 0.25s ease; }
+    .bar-fill.done { background: var(--emerald); }
+    .job-meta {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 10.5px;
+      color: var(--muted-foreground);
+    }
+    .iface-split { font-size: 10px; color: var(--muted-foreground); margin-top: 4px; overflow-wrap: anywhere; }
+    .job-actions { display: flex; gap: 5px; margin-top: 7px; flex-wrap: wrap; }
     button {
-      background: #334155;
-      color: var(--text);
-      border: none;
-      border-radius: 6px;
+      background: var(--secondary);
+      color: var(--foreground);
+      border: 1px solid var(--border);
+      border-radius: 7px;
       padding: 5px 9px;
+      font-family: var(--font-sans);
       font-size: 11px;
+      font-weight: 500;
       cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.15s ease, opacity 0.15s ease;
     }
-    button:hover { background: #475569; }
-    button.primary { background: var(--accent); color: #082f49; font-weight: 600; }
-    .empty { text-align: center; color: var(--muted); padding: 16px 0; font-size: 12px; }
-    a { color: var(--accent); text-decoration: none; font-size: 12px; }
+    button:hover:not(:disabled) { background: var(--accent); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-foreground);
+      font-weight: 600;
+    }
+    button.primary:hover:not(:disabled) { background: #262422; }
+    .empty {
+      text-align: center;
+      color: var(--muted-foreground);
+      padding: 16px 8px;
+      font-size: 12px;
+      background: var(--card);
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+    }
   </style>
 </head>
 <body>
   <div class="header">
-    <div class="title">SpeedForge <span id="statusBadge" class="badge offline">Offline</span></div>
+    <div class="brand">
+      <div class="logo" aria-hidden="true">SF</div>
+      <div class="title">SpeedForge <span id="statusBadge" class="badge offline">Offline</span></div>
+    </div>
     <div class="header-links">
       <a href="#" id="openDash" style="display:none;">Dashboard</a>
       <a href="#" id="openOptions">Settings</a>
@@ -202,15 +358,15 @@
   </div>
 
   <div class="controls">
-    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:500;">
       <input type="checkbox" id="toggleEnabled" />
       <span>Intercept browser downloads</span>
     </label>
-    <span id="speedTotal" style="font-weight:600;color:var(--green);">0.0 MB/s</span>
+    <span id="speedTotal" class="speed-readout">0.0 MB/s</span>
   </div>
 
   <div id="addBar" class="add-bar" style="display:none;">
-    <input type="url" id="quickUrl" placeholder="Paste file or stream URL to download..." />
+    <input type="url" id="quickUrl" placeholder="Paste file or stream URL..." />
     <select id="qualitySelect" title="Preferred video stream quality">
       <option value="best">Best</option>
       <option value="1080p">1080p</option>
@@ -221,27 +377,28 @@
   </div>
 
   <div id="companionSetup" class="setup-card" style="display:none;">
-    <div style="font-weight:700;color:var(--accent);">Install SpeedForge Companion (Required Once)</div>
-    <p>SpeedForge needs the lightweight Windows Companion helper to combine Wi-Fi + 5G USB tethering speeds automatically.</p>
+    <div style="font-weight:700;font-size:13px;color:var(--foreground);">Install SpeedForge Companion (Required Once)</div>
+    <p>SpeedForge uses the lightweight Windows Companion helper to combine Wi-Fi + 5G USB tethering speeds automatically.</p>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <button class="primary" id="openSetupBtn">Open 2-Step Setup Guide</button>
-      <a href="#" id="toggleManualLink" style="font-size:11px;color:var(--muted);">Manual token</a>
+      <a href="#" id="toggleManualLink" style="font-size:11px;color:var(--muted-foreground);">Manual token</a>
     </div>
   </div>
 
   <div id="tokenSetup" class="token-box" style="display:none;">
-    <div style="font-weight:600;color:var(--amber);">Manual Token Setup (Advanced)</div>
-    <div style="font-size:11px;color:var(--muted);">Paste your 64-char local token from <code>%USERPROFILE%\.dual_dl\server_token.json</code></div>
+    <div style="font-weight:600;font-size:12px;color:var(--amber);">Manual Token Setup (Advanced)</div>
+    <div style="font-size:11px;color:var(--muted-foreground);margin-top:2px;">Paste your 64-char token from <code>%USERPROFILE%\.dual_dl\server_token.json</code></div>
     <input type="password" id="quickToken" placeholder="Paste 64-char hex token..." />
     <button class="primary" id="saveQuickToken">Save Token</button>
   </div>
 
   <div id="ifacesBox" class="ifaces"></div>
+  <div id="popupMsg" class="popup-msg" role="alert"></div>
 
   <div id="mediaCard" class="media-card" style="display:none;">
     <div class="media-hdr">
-      <strong style="color:var(--accent);">Detected Page Media</strong>
-      <div style="display:flex;gap:6px;">
+      <strong style="color:var(--foreground);">Detected Page Media</strong>
+      <div style="display:flex;gap:5px;flex-shrink:0;">
         <button id="enableSnifferBtn" style="display:none;">Enable Sniffer</button>
         <button id="grabLinksBtn">Grab All Page Links</button>
       </div>
@@ -251,7 +408,7 @@
 
   <div id="toolbarRow" class="toolbar-row" style="display:none;">
     <span id="saveDirHint"></span>
-    <div style="display:flex;gap:6px;">
+    <div style="display:flex;gap:5px;flex-shrink:0;">
       <button id="pauseAllBtn">Pause All</button>
       <button id="clearDoneBtn">Clear Done</button>
     </div>

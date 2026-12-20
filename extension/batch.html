@@ -2,19 +2,98 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SpeedForge Batch Link Grabber</title>
   <style>
-    :root { color-scheme: dark; }
-    body {
-      font-family: system-ui, -apple-system, Segoe UI, sans-serif;
-      background: #0f172a;
-      color: #f8fafc;
-      max-width: 860px;
-      margin: 28px auto;
-      padding: 0 18px 32px;
+    :root {
+      color-scheme: light;
+      --background: #F4EFEA;
+      --card: #FFFFFF;
+      --secondary: #FAF8F5;
+      --muted: #EBE5DC;
+      --muted-foreground: #6E6962;
+      --accent: #EAE3D9;
+      --foreground: #121212;
+      --primary: #0F0E0D;
+      --primary-foreground: #FFFFFF;
+      --border: #DFD7CE;
+      --emerald: #059669;
+      --red: #B91C1C;
+      --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --shadow-xs: 0 1px 2px rgba(15, 14, 13, 0.04);
     }
-    h1 { font-size: 20px; margin: 0 0 6px; }
-    .sub { font-size: 13px; color: #94a3b8; margin-bottom: 14px; }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--background);
+      color: var(--foreground);
+      min-height: 100vh;
+      padding: 24px 18px 40px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 900px; margin: 0 auto; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      box-shadow: var(--shadow-xs);
+    }
+    .header { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+    .logo {
+      width: 36px;
+      height: 36px;
+      flex-shrink: 0;
+      border-radius: 9px;
+      background: var(--primary);
+      color: var(--primary-foreground);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 14px;
+    }
+    .eyebrow {
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted-foreground);
+    }
+    h1 { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; margin: 2px 0 0; }
+    .sub { font-size: 12.5px; color: var(--muted-foreground); margin-bottom: 14px; overflow-wrap: anywhere; }
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .preset-track {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 3px;
+      padding: 4px;
+      border-radius: 999px;
+      background: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .preset-track button {
+      border: none;
+      background: transparent;
+      color: var(--muted-foreground);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .preset-track button:hover:not(.active) { color: var(--foreground); background: rgba(255, 255, 255, 0.45); }
+    .preset-track button.active {
+      background: var(--card);
+      color: var(--foreground);
+      box-shadow: var(--shadow-xs);
+    }
     .bar {
       display: flex;
       flex-wrap: wrap;
@@ -24,28 +103,41 @@
     }
     input[type="text"] {
       flex: 1;
-      min-width: 220px;
-      padding: 8px 10px;
-      border-radius: 6px;
-      border: 1px solid #334155;
-      background: #1e293b;
-      color: #f8fafc;
+      min-width: 210px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--foreground);
+      font-family: var(--font-sans);
+      font-size: 13px;
     }
+    input[type="text"]:focus { outline: none; border-color: var(--primary); background: var(--card); }
     button {
-      padding: 7px 12px;
-      border-radius: 6px;
-      border: none;
+      padding: 8px 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
       cursor: pointer;
-      background: #334155;
-      color: #f8fafc;
+      background: var(--secondary);
+      color: var(--foreground);
+      font-family: var(--font-sans);
       font-size: 12px;
       font-weight: 600;
+      transition: background-color 0.15s ease, opacity 0.15s ease;
     }
-    button.primary { background: #22c55e; color: #052e16; }
+    button:hover:not(:disabled) { background: var(--accent); }
+    button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-foreground);
+    }
+    button.primary:hover:not(:disabled) { background: #262422; }
     .list {
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 8px;
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      border-radius: 10px;
       max-height: 440px;
       overflow-y: auto;
     }
@@ -53,36 +145,76 @@
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 8px 12px;
-      border-bottom: 1px solid rgba(51, 65, 85, 0.5);
-      font-size: 12px;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12.5px;
+      cursor: pointer;
+      background: var(--card);
     }
-    .url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-    .status { margin-top: 12px; font-size: 13px; color: #38bdf8; }
+    .row:last-child { border-bottom: none; }
+    .row:hover { background: var(--secondary); }
+    .row input[type="checkbox"] { accent-color: var(--primary); flex-shrink: 0; }
+    .url {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      min-width: 0;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+    .status {
+      margin-top: 12px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--muted-foreground);
+      min-height: 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    @media (max-width: 640px) {
+      .card { padding: 16px; }
+      .preset-track { border-radius: 12px; width: 100%; }
+      .bar button, input[type="text"] { width: 100%; min-width: 0; }
+    }
   </style>
 </head>
 <body>
-  <h1>Batch Link Grabber — SpeedForge</h1>
-  <div id="pageMeta" class="sub">Scanning page links...</div>
+  <div class="wrap">
+    <div class="card">
+      <div class="header">
+        <div class="logo" aria-hidden="true">SF</div>
+        <div>
+          <div class="eyebrow">Multi-Link Queue</div>
+          <h1>Batch Link Grabber — SpeedForge</h1>
+        </div>
+      </div>
+      <div id="pageMeta" class="sub">Scanning page links...</div>
 
-  <div class="bar">
-    <button data-preset="all">All</button>
-    <button data-preset="archives">Archives (.zip/.7z/.rar)</button>
-    <button data-preset="videos">Videos (.mp4/.mkv/.m3u8)</button>
-    <button data-preset="installers">ISOs &amp; Installers</button>
-    <button data-preset="docs">PDFs</button>
-    <input type="text" id="filterInput" placeholder="Filter substring (e.g. win64, .zip)..." />
+      <div class="filter-bar">
+        <div class="preset-track" role="group" aria-label="File category filter">
+          <button data-preset="all" class="active" aria-pressed="true">All</button>
+          <button data-preset="archives" aria-pressed="false">Archives (.zip/.7z/.rar)</button>
+          <button data-preset="videos" aria-pressed="false">Videos (.mp4/.mkv/.m3u8)</button>
+          <button data-preset="installers" aria-pressed="false">ISOs &amp; Installers</button>
+          <button data-preset="docs" aria-pressed="false">PDFs</button>
+        </div>
+        <input type="text" id="filterInput" placeholder="Filter substring (e.g. win64, .zip)..." />
+      </div>
+
+      <div class="bar">
+        <button id="grantBtn" class="primary" style="display:none;">Allow Page Script &amp; Scan</button>
+        <button id="selectAllBtn">Select Visible</button>
+        <button id="selectNoneBtn">Clear Selection</button>
+        <button id="queueBtn" class="primary">Queue Selected to SpeedForge</button>
+      </div>
+
+      <div id="linksBox" class="list"></div>
+      <div id="statusMsg" class="status" aria-live="polite"></div>
+    </div>
   </div>
-
-  <div class="bar">
-    <button id="grantBtn" style="display:none;background:#38bdf8;color:#082f49;">Allow Page Script &amp; Scan</button>
-    <button id="selectAllBtn">Select Visible</button>
-    <button id="selectNoneBtn">Clear Selection</button>
-    <button id="queueBtn" class="primary">Queue Selected to SpeedForge</button>
-  </div>
-
-  <div id="linksBox" class="list"></div>
-  <div id="statusMsg" class="status"></div>
 
   <script src="batch.js"></script>
 </body>

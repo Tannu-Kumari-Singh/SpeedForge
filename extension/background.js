@@ -181,7 +181,7 @@ function updateBadge(tabId, items) {
   const text = items.length ? String(Math.min(items.length, 99)) : "";
   chrome.action.setBadgeText({ tabId, text });
   if (text && chrome.action.setBadgeBackgroundColor) {
-    chrome.action.setBadgeBackgroundColor({ tabId, color: "#0ea5e9" });
+    chrome.action.setBadgeBackgroundColor({ tabId, color: "#0F0E0D" });
   }
 }
 

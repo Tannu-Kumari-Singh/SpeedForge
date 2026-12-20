@@ -13,6 +13,8 @@ let manualBoxExpanded = false;
 let currentActiveTabId = null;
 let currentActiveTabTitle = "";
 let currentActiveTabUrl = "";
+let isRefreshing = false;
+let lastIfaceSig = null;
 
 function escHtml(val) {
   return String(val ?? "")
@@ -21,6 +23,19 @@ function escHtml(val) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function showPopupMessage(text, isError = true) {
+  const box = document.getElementById("popupMsg");
+  if (!box) return;
+  if (!text) {
+    box.style.display = "none";
+    box.textContent = "";
+    return;
+  }
+  box.style.color = isError ? "#B91C1C" : "#059669";
+  box.textContent = text;
+  box.style.display = "block";
 }
 
 async function tryNativePair() {
@@ -116,13 +131,13 @@ async function refreshTabMedia(settings) {
   if (!hasPerm || !settings.mediaSnifferEnabled) {
     enableBtn.style.display = "inline-block";
     listEl.innerHTML =
-      '<div style="font-size:11px;color:var(--muted);">Enable Media Sniffer to detect MP4 / HLS / DASH streams on this tab, or grab all page links.</div>';
+      '<div style="font-size:11px;color:var(--muted-foreground);">Enable Media Sniffer to detect MP4 / HLS / DASH streams on this tab, or grab all page links.</div>';
     return;
   }
 
   enableBtn.style.display = "none";
   if (!currentActiveTabId) {
-    listEl.innerHTML = '<div style="font-size:11px;color:var(--muted);">No active tab.</div>';
+    listEl.innerHTML = '<div style="font-size:11px;color:var(--muted-foreground);">No active tab.</div>';
     return;
   }
 
@@ -134,7 +149,7 @@ async function refreshTabMedia(settings) {
     const items = res?.items || [];
     if (!items.length) {
       listEl.innerHTML =
-        '<div style="font-size:11px;color:var(--muted);">Sniffer active — play a video on this tab to capture streams.</div>';
+        '<div style="font-size:11px;color:var(--muted-foreground);">Sniffer active — play a video on this tab to capture streams.</div>';
       return;
     }
     listEl.innerHTML = "";
@@ -144,22 +159,30 @@ async function refreshTabMedia(settings) {
       const lbl = document.createElement("div");
       lbl.className = "media-label";
       lbl.title = item.url;
-      lbl.innerHTML = `<span style="color:var(--amber);">[${escHtml(item.kind)}]</span> ${escHtml(item.label)}`;
+      lbl.innerHTML = `<span style="color:var(--amber);font-weight:600;">[${escHtml(item.kind)}]</span> ${escHtml(item.label)}`;
       const dlBtn = document.createElement("button");
       dlBtn.className = "primary";
       dlBtn.textContent = "Download";
       dlBtn.onclick = async () => {
-        const s = await getSettings();
-        const ifRes = await apiCall(s, "/api/interfaces").catch(() => ({ interfaces: [] }));
-        await apiCall(s, "/api/downloads", "POST", {
-          url: item.url,
-          referer: currentActiveTabUrl || undefined,
-          source: "sniffer",
-          stream_quality: s.streamQuality || "best",
-          allowed_interfaces: getSelectedInterfacesPayload(ifRes.interfaces || [], s),
-          auto_start: true
-        });
-        refresh();
+        dlBtn.disabled = true;
+        try {
+          const s = await getSettings();
+          const ifRes = await apiCall(s, "/api/interfaces").catch(() => ({ interfaces: [] }));
+          await apiCall(s, "/api/downloads", "POST", {
+            url: item.url,
+            referer: currentActiveTabUrl || undefined,
+            source: "sniffer",
+            stream_quality: s.streamQuality || "best",
+            allowed_interfaces: getSelectedInterfacesPayload(ifRes.interfaces || [], s),
+            auto_start: true
+          });
+          showPopupMessage("");
+          refresh();
+        } catch (err) {
+          showPopupMessage(`Stream queue failed: ${err.message}`);
+        } finally {
+          dlBtn.disabled = false;
+        }
       };
       row.appendChild(lbl);
       row.appendChild(dlBtn);
@@ -171,12 +194,16 @@ async function refreshTabMedia(settings) {
 }
 
 function renderAdapters(ifacesBox, ifaces, settings) {
+  const disabled = new Set((settings.disabledInterfaces || []).map((x) => x.toLowerCase()));
+  const sig = ifaces.map((i) => `${i.name}|${i.ip}|${disabled.has(i.name.toLowerCase())}`).join(",");
+  if (sig === lastIfaceSig) return;
+  lastIfaceSig = sig;
+
   ifacesBox.innerHTML = "";
   if (!ifaces.length) {
     ifacesBox.textContent = "No active adapters detected";
     return;
   }
-  const disabled = new Set((settings.disabledInterfaces || []).map((x) => x.toLowerCase()));
   for (const iface of ifaces) {
     const label = document.createElement("label");
     label.className = "iface-pill";
@@ -198,6 +225,7 @@ function renderAdapters(ifacesBox, ifaces, settings) {
         }
         nextDisabled.add(iface.name.toLowerCase());
       }
+      lastIfaceSig = null;
       await chrome.storage.local.set({ disabledInterfaces: Array.from(nextDisabled) });
     };
     const span = document.createElement("span");
@@ -209,194 +237,210 @@ function renderAdapters(ifacesBox, ifaces, settings) {
 }
 
 async function refresh() {
-  let settings = await getSettings();
-  const badge = document.getElementById("statusBadge");
-  const companionSetup = document.getElementById("companionSetup");
-  const tokenSetup = document.getElementById("tokenSetup");
-  const addBar = document.getElementById("addBar");
-  const toolbarRow = document.getElementById("toolbarRow");
-  const openDash = document.getElementById("openDash");
-  const ifacesBox = document.getElementById("ifacesBox");
-  const jobsList = document.getElementById("jobsList");
-  const speedTotal = document.getElementById("speedTotal");
+  if (isRefreshing) return;
+  isRefreshing = true;
+  try {
+    let settings = await getSettings();
+    const badge = document.getElementById("statusBadge");
+    const companionSetup = document.getElementById("companionSetup");
+    const tokenSetup = document.getElementById("tokenSetup");
+    const addBar = document.getElementById("addBar");
+    const toolbarRow = document.getElementById("toolbarRow");
+    const openDash = document.getElementById("openDash");
+    const ifacesBox = document.getElementById("ifacesBox");
+    const jobsList = document.getElementById("jobsList");
+    const speedTotal = document.getElementById("speedTotal");
 
-  document.getElementById("toggleEnabled").checked = Boolean(settings.enabled);
-  document.getElementById("qualitySelect").value = settings.streamQuality || "best";
+    document.getElementById("toggleEnabled").checked = Boolean(settings.enabled);
+    document.getElementById("qualitySelect").value = settings.streamQuality || "best";
 
-  if (chrome.tabs?.query && currentActiveTabId === null) {
+    if (chrome.tabs?.query && currentActiveTabId === null) {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tabs[0]) {
+          currentActiveTabId = tabs[0].id;
+          currentActiveTabTitle = tabs[0].title || "";
+          currentActiveTabUrl = tabs[0].url || "";
+        }
+      } catch {}
+    }
+
+    let healthy = false;
     try {
-      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tabs[0]) {
-        currentActiveTabId = tabs[0].id;
-        currentActiveTabTitle = tabs[0].title || "";
-        currentActiveTabUrl = tabs[0].url || "";
-      }
-    } catch {}
-  }
-
-  let healthy = false;
-  try {
-    const h = await fetch(`http://127.0.0.1:${settings.port}/api/health`, {
-      signal: AbortSignal.timeout(900)
-    });
-    healthy = h.ok;
-  } catch {
-    healthy = false;
-  }
-
-  if (!healthy || !settings.token) {
-    const paired = await tryNativePair();
-    if (paired) {
-      settings = { ...settings, ...paired };
-      healthy = true;
-    }
-  }
-
-  if (!healthy) {
-    badge.textContent = "Offline";
-    badge.className = "badge offline";
-    showOfflineState(Boolean(settings.token));
-    ifacesBox.textContent = "";
-    jobsList.innerHTML = "";
-    speedTotal.textContent = "Offline";
-    return;
-  }
-
-  if (!settings.token) {
-    badge.textContent = "Setup Needed";
-    badge.className = "badge offline";
-    showOfflineState(false);
-    ifacesBox.textContent = "Background engine online — complete pairing via Setup Guide or paste token.";
-    return;
-  }
-
-  try {
-    const [ifRes, dlRes, cfgRes] = await Promise.all([
-      apiCall(settings, "/api/interfaces"),
-      apiCall(settings, "/api/downloads"),
-      apiCall(settings, "/api/settings").catch(() => null)
-    ]);
-
-    badge.textContent = "Online";
-    badge.className = "badge online";
-    companionSetup.style.display = "none";
-    tokenSetup.style.display = "none";
-    addBar.style.display = "flex";
-    toolbarRow.style.display = "flex";
-    openDash.style.display = "inline";
-    openDash.onclick = (e) => {
-      e.preventDefault();
-      chrome.tabs.create({
-        url: `http://127.0.0.1:${settings.port}/#token=${encodeURIComponent(settings.token)}`
+      const h = await fetch(`http://127.0.0.1:${settings.port}/api/health`, {
+        signal: AbortSignal.timeout(900)
       });
-    };
-
-    const hint = document.getElementById("saveDirHint");
-    if (cfgRes?.settings?.default_download_dir) {
-      const folder = cfgRes.settings.default_download_dir;
-      const shortFolder = folder.length > 32 ? "..." + folder.slice(-29) : folder;
-      const schedTag = cfgRes.settings.schedule_enabled
-        ? ` • Night: ${cfgRes.settings.schedule_window}`
-        : "";
-      hint.textContent = `Save to: ${shortFolder}${schedTag}`;
-      hint.title = folder;
+      healthy = h.ok;
+    } catch {
+      healthy = false;
     }
 
-    const ifaces = ifRes.interfaces || [];
-    renderAdapters(ifacesBox, ifaces, settings);
-    await refreshTabMedia(settings);
+    if (!healthy || !settings.token) {
+      const paired = await tryNativePair();
+      if (paired) {
+        settings = { ...settings, ...paired };
+        healthy = true;
+      }
+    }
 
-    const jobs = dlRes.jobs || [];
-    const totalBps = jobs
-      .filter((j) => j.status === "downloading")
-      .reduce((acc, j) => acc + (j.speed_bps || 0), 0);
-    speedTotal.textContent = fmtSpeed(totalBps);
-
-    if (!jobs.length) {
-      jobsList.innerHTML =
-        '<div class="empty">No downloads yet. Paste a URL above or click a download link in your browser.</div>';
+    if (!healthy) {
+      badge.textContent = "Offline";
+      badge.className = "badge offline";
+      lastIfaceSig = null;
+      showOfflineState(Boolean(settings.token));
+      ifacesBox.textContent = "";
+      jobsList.innerHTML = "";
+      speedTotal.textContent = "Offline";
+      speedTotal.className = "speed-readout";
       return;
     }
 
-    jobsList.innerHTML = "";
-    for (const job of jobs) {
-      const card = document.createElement("div");
-      card.className = "job";
+    if (!settings.token) {
+      badge.textContent = "Setup Needed";
+      badge.className = "badge offline";
+      lastIfaceSig = null;
+      showOfflineState(false);
+      ifacesBox.textContent = "Background engine online — complete pairing via Setup Guide or paste token.";
+      return;
+    }
 
-      const splitParts = Object.entries(job.interfaces || {}).map(
-        ([name, st]) => `${escHtml(name)}: ${fmtBytes(st.bytes)} (${fmtSpeed(st.bps)})`
-      );
-      const safePct = Math.max(0, Math.min(100, Number(job.progress_pct) || 0));
-      const safeTitle = escHtml(job.filename || job.url);
-      const safeStatus = escHtml(job.status);
+    try {
+      const [ifRes, dlRes, cfgRes] = await Promise.all([
+        apiCall(settings, "/api/interfaces"),
+        apiCall(settings, "/api/downloads"),
+        apiCall(settings, "/api/settings").catch(() => null)
+      ]);
 
-      card.innerHTML = `
-        <div class="job-top">
-          <div class="job-name" title="${safeTitle}">${safeTitle}</div>
-          <div class="job-status">${safeStatus}</div>
-        </div>
-        <div class="bar-bg"><div class="bar-fill" style="width:${safePct}%"></div></div>
-        <div class="job-meta">
-          <span>${fmtBytes(job.completed_bytes)} / ${job.total_size ? fmtBytes(job.total_size) : "?"} (${safePct}%)</span>
-          <span>${job.status === "downloading" ? fmtSpeed(job.speed_bps) : ""}</span>
-        </div>
-        ${splitParts.length ? `<div class="iface-split">${splitParts.join(" | ")}</div>` : ""}
-        ${job.error ? `<div class="iface-split" style="color:#ef4444;">${escHtml(job.error)}</div>` : ""}
-        <div class="job-actions"></div>
-      `;
-
-      const actions = card.querySelector(".job-actions");
-      const addBtn = (label, fn) => {
-        const b = document.createElement("button");
-        b.textContent = label;
-        b.onclick = async () => {
-          await fn();
-          refresh();
-        };
-        actions.appendChild(b);
+      badge.textContent = "Online";
+      badge.className = "badge online";
+      companionSetup.style.display = "none";
+      tokenSetup.style.display = "none";
+      addBar.style.display = "flex";
+      toolbarRow.style.display = "flex";
+      openDash.style.display = "inline";
+      openDash.onclick = (e) => {
+        e.preventDefault();
+        chrome.tabs.create({
+          url: `http://127.0.0.1:${settings.port}/#token=${encodeURIComponent(settings.token)}`
+        });
       };
 
-      if (job.status === "awaiting_save") {
-        addBtn("Start Here", () =>
-          apiCall(settings, `/api/downloads/${job.id}/confirm`, "POST", { start_now: true })
-        );
-      }
-      if (job.status === "waiting_schedule") {
-        addBtn("Start Now", () =>
-          apiCall(settings, `/api/downloads/${job.id}/resume`, "POST")
-        );
-      }
-      if (job.status === "downloading" || job.status === "queued" || job.status === "waiting_schedule") {
-        addBtn("Pause", () => apiCall(settings, `/api/downloads/${job.id}/pause`, "POST"));
-      }
-      if (job.status === "paused" || job.status === "failed") {
-        addBtn("Resume", () => apiCall(settings, `/api/downloads/${job.id}/resume`, "POST"));
-      }
-      if (job.status === "completed") {
-        addBtn("Open Folder", () =>
-          apiCall(settings, `/api/downloads/${job.id}/open-folder`, "POST")
-        );
-      }
-      if (
-        job.status === "downloading" ||
-        job.status === "queued" ||
-        job.status === "paused" ||
-        job.status === "awaiting_save" ||
-        job.status === "waiting_schedule"
-      ) {
-        addBtn("Cancel", () => apiCall(settings, `/api/downloads/${job.id}/cancel`, "POST"));
-      } else {
-        addBtn("Remove", () => apiCall(settings, `/api/downloads/${job.id}`, "DELETE"));
+      const hint = document.getElementById("saveDirHint");
+      if (cfgRes?.settings?.default_download_dir) {
+        const folder = cfgRes.settings.default_download_dir;
+        const shortFolder = folder.length > 32 ? "..." + folder.slice(-29) : folder;
+        const schedTag = cfgRes.settings.schedule_enabled
+          ? ` • Night: ${cfgRes.settings.schedule_window}`
+          : "";
+        hint.textContent = `Save to: ${shortFolder}${schedTag}`;
+        hint.title = folder;
       }
 
-      jobsList.appendChild(card);
+      const ifaces = ifRes.interfaces || [];
+      renderAdapters(ifacesBox, ifaces, settings);
+      await refreshTabMedia(settings);
+
+      const jobs = dlRes.jobs || [];
+      const totalBps = jobs
+        .filter((j) => j.status === "downloading")
+        .reduce((acc, j) => acc + (j.speed_bps || 0), 0);
+      speedTotal.textContent = fmtSpeed(totalBps);
+      speedTotal.className = totalBps > 0 ? "speed-readout active" : "speed-readout";
+
+      if (!jobs.length) {
+        jobsList.innerHTML =
+          '<div class="empty">No downloads yet. Paste a URL above or click a download link in your browser.</div>';
+        return;
+      }
+
+      jobsList.innerHTML = "";
+      for (const job of jobs) {
+        const card = document.createElement("div");
+        card.className = "job";
+
+        const splitParts = Object.entries(job.interfaces || {}).map(
+          ([name, st]) => `${escHtml(name)}: ${fmtBytes(st.bytes)} (${fmtSpeed(st.bps)})`
+        );
+        const safePct = Math.max(0, Math.min(100, Number(job.progress_pct) || 0));
+        const safeTitle = escHtml(job.filename || job.url);
+        const safeStatus = escHtml(job.status);
+
+        card.innerHTML = `
+          <div class="job-top">
+            <div class="job-name" title="${safeTitle}">${safeTitle}</div>
+            <div class="job-status ${safeStatus}">${safeStatus}</div>
+          </div>
+          <div class="bar-bg"><div class="bar-fill ${job.status === "completed" ? "done" : ""}" style="width:${safePct}%"></div></div>
+          <div class="job-meta">
+            <span>${fmtBytes(job.completed_bytes)} / ${job.total_size ? fmtBytes(job.total_size) : "?"} (${safePct}%)</span>
+            <span>${job.status === "downloading" ? fmtSpeed(job.speed_bps) : ""}</span>
+          </div>
+          ${splitParts.length ? `<div class="iface-split mono">${splitParts.join(" | ")}</div>` : ""}
+          ${job.error ? `<div class="iface-split" style="color:#B91C1C;font-weight:500;">${escHtml(job.error)}</div>` : ""}
+          <div class="job-actions"></div>
+        `;
+
+        const actions = card.querySelector(".job-actions");
+        const addBtn = (label, fn) => {
+          const b = document.createElement("button");
+          b.textContent = label;
+          b.onclick = async () => {
+            b.disabled = true;
+            try {
+              await fn();
+              refresh();
+            } finally {
+              b.disabled = false;
+            }
+          };
+          actions.appendChild(b);
+        };
+
+        if (job.status === "awaiting_save") {
+          addBtn("Start Here", () =>
+            apiCall(settings, `/api/downloads/${job.id}/confirm`, "POST", { start_now: true })
+          );
+        }
+        if (job.status === "waiting_schedule") {
+          addBtn("Start Now", () =>
+            apiCall(settings, `/api/downloads/${job.id}/resume`, "POST")
+          );
+        }
+        if (job.status === "downloading" || job.status === "queued" || job.status === "waiting_schedule") {
+          addBtn("Pause", () => apiCall(settings, `/api/downloads/${job.id}/pause`, "POST"));
+        }
+        if (job.status === "paused" || job.status === "failed") {
+          addBtn("Resume", () => apiCall(settings, `/api/downloads/${job.id}/resume`, "POST"));
+        }
+        if (job.status === "completed") {
+          addBtn("Open Folder", () =>
+            apiCall(settings, `/api/downloads/${job.id}/open-folder`, "POST")
+          );
+        }
+        if (
+          job.status === "downloading" ||
+          job.status === "queued" ||
+          job.status === "paused" ||
+          job.status === "awaiting_save" ||
+          job.status === "waiting_schedule"
+        ) {
+          addBtn("Cancel", () => apiCall(settings, `/api/downloads/${job.id}/cancel`, "POST"));
+        } else {
+          addBtn("Remove", () => apiCall(settings, `/api/downloads/${job.id}`, "DELETE"));
+        }
+
+        jobsList.appendChild(card);
+      }
+    } catch {
+      badge.textContent = "Auth Error";
+      badge.className = "badge offline";
+      lastIfaceSig = null;
+      manualBoxExpanded = true;
+      showOfflineState(true);
+      ifacesBox.textContent = "Token rejected — run Companion Setup Guide or update token below.";
     }
-  } catch {
-    badge.textContent = "Auth Error";
-    badge.className = "badge offline";
-    manualBoxExpanded = true;
-    showOfflineState(true);
-    ifacesBox.textContent = "Token rejected — run Companion Setup Guide or update token below.";
+  } finally {
+    isRefreshing = false;
   }
 }
 
@@ -426,10 +470,15 @@ document.getElementById("saveQuickToken").addEventListener("click", async () => 
 });
 
 document.getElementById("quickAddBtn").addEventListener("click", async () => {
+  const btn = document.getElementById("quickAddBtn");
   const inp = document.getElementById("quickUrl");
   const rawUrl = inp.value.trim();
-  if (!rawUrl) return;
+  if (!rawUrl) {
+    showPopupMessage("Please enter a URL first.");
+    return;
+  }
   const settings = await getSettings();
+  btn.disabled = true;
   try {
     const ifRes = await apiCall(settings, "/api/interfaces").catch(() => ({ interfaces: [] }));
     await apiCall(settings, "/api/downloads", "POST", {
@@ -440,9 +489,12 @@ document.getElementById("quickAddBtn").addEventListener("click", async () => {
       auto_start: true
     });
     inp.value = "";
+    showPopupMessage("");
     refresh();
   } catch (err) {
-    document.getElementById("ifacesBox").textContent = `Add failed: ${err.message}`;
+    showPopupMessage(`Add failed: ${err.message}`);
+  } finally {
+    btn.disabled = false;
   }
 });
 
@@ -473,7 +525,9 @@ document.getElementById("grabLinksBtn").addEventListener("click", async () => {
 });
 
 document.getElementById("pauseAllBtn").addEventListener("click", async () => {
+  const btn = document.getElementById("pauseAllBtn");
   const settings = await getSettings();
+  btn.disabled = true;
   try {
     const dlRes = await apiCall(settings, "/api/downloads");
     for (const j of dlRes.jobs || []) {
@@ -483,10 +537,15 @@ document.getElementById("pauseAllBtn").addEventListener("click", async () => {
     }
     refresh();
   } catch {}
+  finally {
+    btn.disabled = false;
+  }
 });
 
 document.getElementById("clearDoneBtn").addEventListener("click", async () => {
+  const btn = document.getElementById("clearDoneBtn");
   const settings = await getSettings();
+  btn.disabled = true;
   try {
     const dlRes = await apiCall(settings, "/api/downloads");
     for (const j of dlRes.jobs || []) {
@@ -496,6 +555,9 @@ document.getElementById("clearDoneBtn").addEventListener("click", async () => {
     }
     refresh();
   } catch {}
+  finally {
+    btn.disabled = false;
+  }
 });
 
 document.getElementById("openOptions").addEventListener("click", (e) => {

@@ -28,17 +28,26 @@ from speedforge_core.updater import (
     resolve_update_sha256,
 )
 
-# Dark slate theme palette matching SpeedForge Web UI & icons
-BG_DARK = "#0f172a"
-BG_CARD = "#1e293b"
-BG_INPUT = "#0b1220"
-BORDER_COLOR = "#334155"
-FG_TEXT = "#f8fafc"
-FG_MUTED = "#94a3b8"
-ACCENT_BLUE = "#38bdf8"
-ACCENT_GREEN = "#22c55e"
-ACCENT_RED = "#ef4444"
-ACCENT_AMBER = "#f59e0b"
+# Warm Editorial / Pathfinder daylight palette (zero neon/slate dark surfaces)
+BG_CANVAS = "#F4EFEA"
+BG_CARD = "#FFFFFF"
+BG_INPUT = "#FAF8F5"
+BG_WELL = "#EBE5DC"
+BG_HOVER = "#EAE3D9"
+BORDER_COLOR = "#DFD7CE"
+FG_TEXT = "#121212"
+FG_MUTED = "#6E6962"
+BTN_PRIMARY = "#0F0E0D"
+BTN_PRIMARY_TEXT = "#FFFFFF"
+
+# Legacy palette symbol aliases preserved for compatibility
+BG_DARK = BG_CANVAS
+ACCENT_BLUE = FG_TEXT
+ACCENT_GREEN = "#059669"
+ACCENT_GREEN_SOFT = "#ECFDF5"
+ACCENT_RED = "#B91C1C"
+ACCENT_RED_SOFT = "#FEF2F2"
+ACCENT_AMBER = "#B45309"
 
 
 def enable_windows_dpi_awareness() -> None:
@@ -49,7 +58,7 @@ def enable_windows_dpi_awareness() -> None:
 
 
 def apply_dark_titlebar(window) -> None:
-    """Enable Windows 10/11 dark mode window frame via DWM API."""
+    """Apply Warm Editorial parchment Windows 10/11 frame styling via DWM API."""
     if sys.platform != "win32":
         return
     with contextlib.suppress(Exception):
@@ -57,11 +66,99 @@ def apply_dark_titlebar(window) -> None:
         hwnd = ctypes.windll.user32.GetParent(window.winfo_id())  # type: ignore[attr-defined]
         if not hwnd:
             hwnd = window.winfo_id()
-        DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-        val = ctypes.c_int(1)
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(  # type: ignore[attr-defined]
-            hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ctypes.byref(val), ctypes.sizeof(val)
-        )
+        dwm_set = ctypes.windll.dwmapi.DwmSetWindowAttribute  # type: ignore[attr-defined]
+        dark_val = ctypes.c_int(0)
+        with contextlib.suppress(Exception):
+            dwm_set(hwnd, 20, ctypes.byref(dark_val), ctypes.sizeof(dark_val))
+        # DWMWA_CAPTION_COLOR (35) & DWMWA_TEXT_COLOR (36): COLORREF 0x00BBGGRR for #F4EFEA & #121212
+        caption_val = ctypes.c_int(0x00EAEFF4)
+        text_val = ctypes.c_int(0x00121212)
+        with contextlib.suppress(Exception):
+            dwm_set(hwnd, 35, ctypes.byref(caption_val), ctypes.sizeof(caption_val))
+        with contextlib.suppress(Exception):
+            dwm_set(hwnd, 36, ctypes.byref(text_val), ctypes.sizeof(text_val))
+
+
+apply_light_titlebar = apply_dark_titlebar
+
+
+def bind_wraplength(label, *, min_width: int = 240, pad: int = 36) -> None:
+    """Keep multi-line Tkinter labels wrapping cleanly inside resizable parents."""
+    parent = getattr(label, "master", None)
+    if parent is None:
+        return
+
+    def _on_cfg(event) -> None:
+        with contextlib.suppress(Exception):
+            label.configure(wraplength=max(min_width, int(event.width) - pad))
+
+    parent.bind("<Configure>", _on_cfg, add="+")
+
+
+def make_primary_button(parent, text: str, command, *, padx: int = 14, pady: int = 6, bold: bool = True):
+    """Create a high-contrast obsidian Warm Editorial CTA button."""
+    import tkinter as tk
+
+    btn = tk.Button(
+        parent,
+        text=text,
+        command=command,
+        bg=BTN_PRIMARY,
+        fg=BTN_PRIMARY_TEXT,
+        activebackground="#262422",
+        activeforeground=BTN_PRIMARY_TEXT,
+        disabledforeground="#A8A198",
+        relief="flat",
+        bd=0,
+        highlightthickness=1,
+        highlightbackground=BTN_PRIMARY,
+        font=("Segoe UI", 9, "bold" if bold else "normal"),
+        padx=padx,
+        pady=pady,
+        cursor="hand2",
+    )
+    btn.bind("<Enter>", lambda _e: btn.cget("state") != tk.DISABLED and btn.configure(bg="#262422"))
+    btn.bind("<Leave>", lambda _e: btn.configure(bg=BTN_PRIMARY))
+    return btn
+
+
+def make_secondary_button(
+    parent,
+    text: str,
+    command,
+    *,
+    padx: int = 12,
+    pady: int = 5,
+    bg: str = BG_CARD,
+    fg: str = FG_TEXT,
+    hover_bg: str = BG_HOVER,
+    border: str = BORDER_COLOR,
+    bold: bool = False,
+):
+    """Create a hairline-bordered secondary/destructive Warm Editorial button."""
+    import tkinter as tk
+
+    btn = tk.Button(
+        parent,
+        text=text,
+        command=command,
+        bg=bg,
+        fg=fg,
+        activebackground=hover_bg,
+        activeforeground=fg,
+        disabledforeground=FG_MUTED,
+        relief="flat",
+        bd=0,
+        highlightthickness=1,
+        highlightbackground=border,
+        font=("Segoe UI", 9, "bold" if bold else "normal"),
+        padx=padx,
+        pady=pady,
+        cursor="hand2",
+    )
+    btn.bind("<Enter>", lambda _e: btn.cget("state") != tk.DISABLED and btn.configure(bg=hover_bg))
+    btn.bind("<Leave>", lambda _e: btn.configure(bg=bg))
+    return btn
 
 
 def format_bytes(n: int | float | None) -> str:
@@ -106,23 +203,55 @@ def _configure_dark_ttk_styles(root) -> None:
     with contextlib.suppress(Exception):
         style.theme_use("clam")
 
-    style.configure(".", background=BG_DARK, foreground=FG_TEXT, fieldbackground=BG_INPUT, bordercolor=BORDER_COLOR)
-    style.configure("TFrame", background=BG_DARK)
+    style.configure(
+        ".",
+        background=BG_CANVAS,
+        foreground=FG_TEXT,
+        fieldbackground=BG_INPUT,
+        bordercolor=BORDER_COLOR,
+        focuscolor=BG_CANVAS,
+    )
+    style.configure("TFrame", background=BG_CANVAS)
     style.configure("Card.TFrame", background=BG_CARD, relief="flat")
-    style.configure("TLabel", background=BG_DARK, foreground=FG_TEXT, font=("Segoe UI", 10))
-    style.configure("Card.TLabel", background=BG_CARD, foreground=FG_TEXT, font=("Segoe UI", 10))
-    style.configure("Muted.TLabel", background=BG_DARK, foreground=FG_MUTED, font=("Segoe UI", 9))
-    style.configure("CardMuted.TLabel", background=BG_CARD, foreground=FG_MUTED, font=("Segoe UI", 9))
-    style.configure("TCheckbutton", background=BG_DARK, foreground=FG_TEXT, font=("Segoe UI", 9))
-    style.map("TCheckbutton", background=[("active", BG_DARK)])
+    style.configure("TLabel", background=BG_CANVAS, foreground=FG_TEXT, font=("Segoe UI", 9))
+    style.configure("Card.TLabel", background=BG_CARD, foreground=FG_TEXT, font=("Segoe UI", 9))
+    style.configure("Muted.TLabel", background=BG_CANVAS, foreground=FG_MUTED, font=("Segoe UI", 9))
+    style.configure("CardMuted.TLabel", background=BG_CARD, foreground=FG_MUTED, font=("Segoe UI", 8))
+    style.configure(
+        "TCheckbutton",
+        background=BG_CANVAS,
+        foreground=FG_TEXT,
+        indicatorcolor=BG_CARD,
+        font=("Segoe UI", 9),
+    )
+    style.map(
+        "TCheckbutton",
+        background=[("active", BG_CANVAS)],
+        indicatorcolor=[("selected", BTN_PRIMARY), ("active", BG_HOVER)],
+    )
+    style.configure(
+        "Card.TCheckbutton",
+        background=BG_CARD,
+        foreground=FG_TEXT,
+        indicatorcolor=BG_INPUT,
+        font=("Segoe UI", 9),
+    )
+    style.map(
+        "Card.TCheckbutton",
+        background=[("active", BG_CARD)],
+        indicatorcolor=[("selected", BTN_PRIMARY), ("active", BG_HOVER)],
+    )
     style.configure(
         "TEntry",
         fieldbackground=BG_INPUT,
         foreground=FG_TEXT,
         insertcolor=FG_TEXT,
         bordercolor=BORDER_COLOR,
-        padding=5,
+        lightcolor=BORDER_COLOR,
+        darkcolor=BORDER_COLOR,
+        padding=6,
     )
+    style.map("TEntry", bordercolor=[("focus", BTN_PRIMARY)])
     style.configure(
         "TCombobox",
         fieldbackground=BG_INPUT,
@@ -130,31 +259,47 @@ def _configure_dark_ttk_styles(root) -> None:
         foreground=FG_TEXT,
         arrowcolor=FG_TEXT,
         bordercolor=BORDER_COLOR,
-        padding=4,
+        lightcolor=BORDER_COLOR,
+        darkcolor=BORDER_COLOR,
+        padding=5,
     )
     style.map(
         "TCombobox",
         fieldbackground=[("readonly", BG_INPUT)],
-        selectbackground=[("readonly", BG_INPUT)],
+        selectbackground=[("readonly", BG_HOVER)],
         selectforeground=[("readonly", FG_TEXT)],
+        bordercolor=[("focus", BTN_PRIMARY)],
     )
     style.configure(
         "Treeview",
         background=BG_CARD,
         fieldbackground=BG_CARD,
         foreground=FG_TEXT,
-        rowheight=28,
+        rowheight=30,
         borderwidth=0,
+        relief="flat",
         font=("Segoe UI", 9),
     )
     style.configure(
         "Treeview.Heading",
         background=BG_INPUT,
-        foreground=ACCENT_BLUE,
+        foreground=FG_MUTED,
+        bordercolor=BORDER_COLOR,
         relief="flat",
-        font=("Segoe UI", 9, "bold"),
+        padding=(8, 6),
+        font=("Segoe UI", 8, "bold"),
     )
-    style.map("Treeview", background=[("selected", "#1d4ed8")], foreground=[("selected", FG_TEXT)])
+    style.map("Treeview.Heading", background=[("active", BG_HOVER)])
+    style.map("Treeview", background=[("selected", BG_HOVER)], foreground=[("selected", FG_TEXT)])
+    style.configure(
+        "TScrollbar",
+        troughcolor=BG_CANVAS,
+        background=BORDER_COLOR,
+        arrowcolor=FG_MUTED,
+        bordercolor=BG_CANVAS,
+        relief="flat",
+    )
+    style.map("TScrollbar", background=[("active", FG_MUTED)])
 
 
 def browse_folder_dialog(
@@ -205,30 +350,55 @@ class NewDownloadDialog:
 
         self.win = tk.Toplevel(parent)
         self.win.title("Save File — SpeedForge" if existing_job else "New Download — SpeedForge")
-        self.win.geometry("640x430")
-        self.win.minsize(560, 390)
-        self.win.configure(bg=BG_DARK)
+        self.win.geometry("660x500")
+        self.win.minsize(540, 440)
+        self.win.resizable(True, True)
+        self.win.configure(bg=BG_CANVAS)
         self.win.transient(parent)
         with contextlib.suppress(tk.TclError):
             self.win.attributes("-topmost", True)
         apply_dark_titlebar(self.win)
 
         source_label = (
-            f"Incoming download from {existing_job.source.title()}"
+            f"Incoming from {existing_job.source.title()}"
             if existing_job is not None
-            else "Add new multi-interface download (Wi-Fi + 5G)"
+            else "New Multi-Interface Download"
         )
-        header = tk.Label(
-            self.win, text=source_label, bg=BG_DARK, fg=ACCENT_BLUE, font=("Segoe UI", 11, "bold"), anchor="w"
-        )
-        header.pack(fill=tk.X, padx=16, pady=(14, 8))
+        hdr = tk.Frame(self.win, bg=BG_CANVAS)
+        hdr.pack(fill=tk.X, padx=18, pady=(14, 8))
+        tk.Label(
+            hdr,
+            text="DOWNLOAD QUEUE",
+            bg=BG_CANVAS,
+            fg=FG_MUTED,
+            font=("Segoe UI", 7, "bold"),
+            anchor="w",
+        ).pack(fill=tk.X)
+        tk.Label(
+            hdr,
+            text=source_label,
+            bg=BG_CANVAS,
+            fg=FG_TEXT,
+            font=("Segoe UI", 12, "bold"),
+            anchor="w",
+        ).pack(fill=tk.X)
 
-        form = ttk.Frame(self.win)
-        form.pack(fill=tk.BOTH, expand=True, padx=16, pady=4)
+        card = tk.Frame(
+            self.win,
+            bg=BG_CARD,
+            highlightthickness=1,
+            highlightbackground=BORDER_COLOR,
+        )
+        card.pack(fill=tk.BOTH, expand=True, padx=18, pady=(0, 8))
+
+        form = ttk.Frame(card, style="Card.TFrame")
+        form.pack(fill=tk.BOTH, expand=True, padx=16, pady=14)
         form.columnconfigure(1, weight=1)
 
         # URL
-        ttk.Label(form, text="Download URL:").grid(row=0, column=0, sticky="w", pady=5, padx=(0, 10))
+        ttk.Label(form, text="Download URL:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", pady=5, padx=(0, 10)
+        )
         self.url_var = tk.StringVar(value=existing_job.url if existing_job else initial_url)
         self.url_entry = ttk.Entry(form, textvariable=self.url_var)
         self.url_entry.grid(row=0, column=1, columnspan=2, sticky="ew", pady=5)
@@ -249,7 +419,9 @@ class NewDownloadDialog:
             if has_file_extension(guessed):
                 initial_name = guessed
 
-        ttk.Label(form, text="Save As (File):").grid(row=1, column=0, sticky="w", pady=5, padx=(0, 10))
+        ttk.Label(form, text="Save As (File):", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", pady=5, padx=(0, 10)
+        )
         self.name_var = tk.StringVar(value=initial_name)
         self.name_entry = ttk.Entry(form, textvariable=self.name_var)
         self.name_entry.grid(row=1, column=1, columnspan=2, sticky="ew", pady=5)
@@ -273,7 +445,9 @@ class NewDownloadDialog:
             self.url_var.trace_add("write", _on_url_change)
 
         # Save To Folder + Recent Folders dropdown + Browse button
-        ttk.Label(form, text="Save To Folder:").grid(row=2, column=0, sticky="w", pady=5, padx=(0, 10))
+        ttk.Label(form, text="Save To Folder:", style="Card.TLabel").grid(
+            row=2, column=0, sticky="w", pady=5, padx=(0, 10)
+        )
         default_dir = (
             existing_job.save_dir
             if (existing_job and existing_job.save_dir)
@@ -288,58 +462,61 @@ class NewDownloadDialog:
         self.dir_combo = ttk.Combobox(form, textvariable=self.dir_var, values=choices)
         self.dir_combo.grid(row=2, column=1, sticky="ew", pady=5, padx=(0, 6))
 
-        browse_btn = tk.Button(
+        browse_btn = make_secondary_button(
             form,
-            text="Browse...",
-            command=self._browse,
-            bg=BG_CARD,
-            fg=FG_TEXT,
-            activebackground=BORDER_COLOR,
-            activeforeground=FG_TEXT,
-            relief="flat",
+            "Browse...",
+            self._browse,
             padx=12,
             pady=4,
-            cursor="hand2",
+            bg=BG_INPUT,
         )
         browse_btn.grid(row=2, column=2, sticky="e", pady=5)
 
         # Optional mirrors
-        ttk.Label(form, text="Mirrors (optional):").grid(row=3, column=0, sticky="w", pady=5, padx=(0, 10))
+        ttk.Label(form, text="Mirrors (optional):", style="Card.TLabel").grid(
+            row=3, column=0, sticky="w", pady=5, padx=(0, 10)
+        )
         self.mirrors_var = tk.StringVar(
             value=", ".join(existing_job.mirrors) if existing_job and existing_job.mirrors else ""
         )
         ttk.Entry(form, textvariable=self.mirrors_var).grid(row=3, column=1, columnspan=2, sticky="ew", pady=5)
 
         # Checkboxes
-        opts_frame = ttk.Frame(form)
-        opts_frame.grid(row=4, column=1, columnspan=2, sticky="w", pady=(8, 4))
+        opts_frame = ttk.Frame(form, style="Card.TFrame")
+        opts_frame.grid(row=4, column=1, columnspan=2, sticky="w", pady=(8, 2))
 
         self.extract_var = tk.BooleanVar(value=bool(existing_job.extract) if existing_job else False)
         self.media_var = tk.BooleanVar(value=bool(existing_job.extract_media) if existing_job else False)
-        ttk.Checkbutton(opts_frame, text="Auto-extract .zip/.tar", variable=self.extract_var).pack(
-            side=tk.LEFT, padx=(0, 14)
-        )
-        ttk.Checkbutton(opts_frame, text="Resolve via yt-dlp", variable=self.media_var).pack(side=tk.LEFT)
+        ttk.Checkbutton(
+            opts_frame, text="Auto-extract .zip/.tar", variable=self.extract_var, style="Card.TCheckbutton"
+        ).pack(side=tk.LEFT, padx=(0, 14))
+        ttk.Checkbutton(
+            opts_frame, text="Resolve via yt-dlp", variable=self.media_var, style="Card.TCheckbutton"
+        ).pack(side=tk.LEFT)
 
-        pref_frame = ttk.Frame(form)
-        pref_frame.grid(row=5, column=1, columnspan=2, sticky="w", pady=(4, 4))
+        pref_frame = ttk.Frame(form, style="Card.TFrame")
+        pref_frame.grid(row=5, column=1, columnspan=2, sticky="w", pady=(2, 4))
         self.remember_default_var = tk.BooleanVar(value=False)
         self.always_ask_var = tk.BooleanVar(value=bool(self.server.settings.ask_where_to_save))
         ttk.Checkbutton(
-            pref_frame, text="Set as default folder", variable=self.remember_default_var
+            pref_frame, text="Set as default folder", variable=self.remember_default_var, style="Card.TCheckbutton"
         ).pack(side=tk.LEFT, padx=(0, 14))
         ttk.Checkbutton(
-            pref_frame, text="Always ask where to save", variable=self.always_ask_var
+            pref_frame, text="Always ask where to save", variable=self.always_ask_var, style="Card.TCheckbutton"
         ).pack(side=tk.LEFT)
 
-        # Adapter selection
-        ttk.Label(form, text="Network Links:").grid(row=6, column=0, sticky="w", pady=4, padx=(0, 10))
-        iface_frame = ttk.Frame(form)
-        iface_frame.grid(row=6, column=1, columnspan=2, sticky="w", pady=4)
+        # Responsive 2-column adapter selection grid (prevents horizontal clipping on 3+ adapters)
+        ttk.Label(form, text="Network Links:", style="Card.TLabel").grid(
+            row=6, column=0, sticky="nw", pady=6, padx=(0, 10)
+        )
+        iface_frame = ttk.Frame(form, style="Card.TFrame")
+        iface_frame.grid(row=6, column=1, columnspan=2, sticky="ew", pady=4)
+        iface_frame.columnconfigure(0, weight=1)
+        iface_frame.columnconfigure(1, weight=1)
         self._iface_vars: list[tuple[str, tk.BooleanVar]] = []
         avail_ifaces = self.server._get_candidates()
         pre_allowed = {x.lower() for x in (existing_job.allowed_interfaces if existing_job else [])}
-        for iface in avail_ifaces:
+        for idx, iface in enumerate(avail_ifaces):
             checked = (
                 (not pre_allowed)
                 or (iface.name.lower() in pre_allowed)
@@ -348,61 +525,39 @@ class NewDownloadDialog:
             bv = tk.BooleanVar(value=checked)
             self._iface_vars.append((iface.name, bv))
             ttk.Checkbutton(
-                iface_frame, text=f"{iface.name} ({iface.ip})", variable=bv
-            ).pack(side=tk.LEFT, padx=(0, 10))
+                iface_frame,
+                text=f"{iface.name} ({iface.ip})",
+                variable=bv,
+                style="Card.TCheckbutton",
+            ).grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 12), pady=2)
         if not avail_ifaces:
-            ttk.Label(iface_frame, text="No active adapters detected", style="Muted.TLabel").pack(side=tk.LEFT)
+            ttk.Label(iface_frame, text="No active adapters detected", style="CardMuted.TLabel").grid(
+                row=0, column=0, sticky="w"
+            )
 
         size_text = (
             f"Size: {format_bytes(existing_job.total_size)} (leave Save As blank or omit extension to auto-detect)"
             if existing_job and existing_job.total_size
-            else "Leave 'Save As' blank (or omit extension) to auto-detect filename & extension from server"
+            else "Leave 'Save As' blank (or omit extension) to auto-detect filename & extension from server."
         )
-        ttk.Label(form, text=size_text, style="Muted.TLabel").grid(
-            row=7, column=0, columnspan=3, sticky="w", pady=(8, 4)
-        )
+        hint_lbl = ttk.Label(form, text=size_text, style="CardMuted.TLabel")
+        hint_lbl.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(10, 2))
+        bind_wraplength(hint_lbl, min_width=240, pad=36)
 
         # Action Buttons
         btn_row = ttk.Frame(self.win)
-        btn_row.pack(fill=tk.X, padx=16, pady=(6, 14))
+        btn_row.pack(fill=tk.X, padx=18, pady=(4, 14))
 
-        tk.Button(
-            btn_row,
-            text="Start Download",
-            command=lambda: self._submit(start_now=True),
-            bg=ACCENT_GREEN,
-            fg="#052e16",
-            font=("Segoe UI", 10, "bold"),
-            relief="flat",
-            padx=16,
-            pady=6,
-            cursor="hand2",
+        make_primary_button(
+            btn_row, "Start Download", lambda: self._submit(start_now=True), padx=16, pady=6, bold=True
         ).pack(side=tk.RIGHT, padx=(8, 0))
 
-        tk.Button(
-            btn_row,
-            text="Add Paused",
-            command=lambda: self._submit(start_now=False),
-            bg=BG_CARD,
-            fg=FG_TEXT,
-            font=("Segoe UI", 9),
-            relief="flat",
-            padx=12,
-            pady=6,
-            cursor="hand2",
+        make_secondary_button(
+            btn_row, "Add Paused", lambda: self._submit(start_now=False), padx=12, pady=6
         ).pack(side=tk.RIGHT, padx=(8, 0))
 
-        tk.Button(
-            btn_row,
-            text="Cancel",
-            command=self._cancel,
-            bg=BORDER_COLOR,
-            fg=FG_TEXT,
-            font=("Segoe UI", 9),
-            relief="flat",
-            padx=12,
-            pady=6,
-            cursor="hand2",
+        make_secondary_button(
+            btn_row, "Cancel", self._cancel, padx=12, pady=6, bg=BG_INPUT
         ).pack(side=tk.RIGHT)
 
         self.win.protocol("WM_DELETE_WINDOW", self._cancel)
@@ -598,28 +753,66 @@ class SettingsDialog:
 
         self.win = tk.Toplevel(parent)
         self.win.title("Settings — SpeedForge")
-        self.win.geometry("600x520")
-        self.win.configure(bg=BG_DARK)
+        self.win.geometry("640x590")
+        self.win.minsize(540, 520)
+        self.win.resizable(True, True)
+        self.win.configure(bg=BG_CANVAS)
         self.win.transient(parent)
         apply_dark_titlebar(self.win)
+        self._update_busy = False
 
-        frame = ttk.Frame(self.win)
-        frame.pack(fill=tk.BOTH, expand=True, padx=16, pady=14)
-        frame.columnconfigure(1, weight=1)
-
-        ttk.Label(frame, text="Default Save Folder:").grid(row=0, column=0, sticky="w", pady=6, padx=(0, 10))
-        self.dir_var = tk.StringVar(value=self.server.settings.default_download_dir)
-        ttk.Entry(frame, textvariable=self.dir_var).grid(row=0, column=1, sticky="ew", pady=6, padx=(0, 6))
-        tk.Button(
-            frame,
-            text="Browse...",
-            command=self._browse,
-            bg=BG_CARD,
+        hdr = tk.Frame(self.win, bg=BG_CANVAS)
+        hdr.pack(fill=tk.X, padx=18, pady=(14, 8))
+        tk.Label(
+            hdr,
+            text="CONFIGURATION",
+            bg=BG_CANVAS,
+            fg=FG_MUTED,
+            font=("Segoe UI", 7, "bold"),
+            anchor="w",
+        ).pack(fill=tk.X)
+        tk.Label(
+            hdr,
+            text="Settings & Preferences",
+            bg=BG_CANVAS,
             fg=FG_TEXT,
-            relief="flat",
-            padx=10,
-            pady=4,
-        ).grid(row=0, column=2, pady=6)
+            font=("Segoe UI", 12, "bold"),
+            anchor="w",
+        ).pack(fill=tk.X)
+
+        body = ttk.Frame(self.win)
+        body.pack(fill=tk.BOTH, expand=True, padx=18, pady=(0, 8))
+
+        def _card(title: str) -> ttk.Frame:
+            outer = tk.Frame(
+                body, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER_COLOR
+            )
+            outer.pack(fill=tk.X, pady=(0, 8))
+            inner = ttk.Frame(outer, style="Card.TFrame")
+            inner.pack(fill=tk.X, padx=14, pady=10)
+            tk.Label(
+                inner,
+                text=title,
+                bg=BG_CARD,
+                fg=FG_MUTED,
+                font=("Segoe UI", 8, "bold"),
+                anchor="w",
+            ).pack(fill=tk.X, pady=(0, 6))
+            return inner
+
+        # Card 1: Folder & Automation
+        folder_card = _card("FOLDER & AUTOMATION")
+        dir_row = ttk.Frame(folder_card, style="Card.TFrame")
+        dir_row.pack(fill=tk.X, pady=(0, 6))
+        dir_row.columnconfigure(1, weight=1)
+        ttk.Label(dir_row, text="Default Save Folder:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        self.dir_var = tk.StringVar(value=self.server.settings.default_download_dir)
+        ttk.Entry(dir_row, textvariable=self.dir_var).grid(row=0, column=1, sticky="ew", padx=(0, 6))
+        make_secondary_button(
+            dir_row, "Browse...", self._browse, padx=10, pady=4, bg=BG_INPUT
+        ).grid(row=0, column=2)
 
         self.ask_var = tk.BooleanVar(value=bool(self.server.settings.ask_where_to_save))
         self.tray_close_var = tk.BooleanVar(value=bool(self.server.settings.minimize_to_tray_on_close))
@@ -632,30 +825,29 @@ class SettingsDialog:
         self.sched_window_var = tk.StringVar(value=self.server.settings.schedule_window)
         self.sched_power_var = tk.StringVar(value=self.server.settings.schedule_power_action)
 
-        ttk.Checkbutton(
-            frame, text="Ask where to save downloads (Edge & clipboard links)", variable=self.ask_var
-        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=3)
-        ttk.Checkbutton(
-            frame, text="Minimize to Windows System Tray when closing window", variable=self.tray_close_var
-        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=3)
-        ttk.Checkbutton(
-            frame, text="Auto-sort by type (Archives / Videos / ISOs / Programs) when not prompted", variable=self.cat_var
-        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=3)
-        ttk.Checkbutton(
-            frame, text="Monitor clipboard for downloadable URLs", variable=self.clip_var
-        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=3)
-        ttk.Checkbutton(
-            frame, text="Start SpeedForge minimized to tray when Windows signs in", variable=self.autostart_var
-        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=3)
+        for var, txt in (
+            (self.ask_var, "Ask where to save downloads (Edge & clipboard links)"),
+            (self.tray_close_var, "Minimize to Windows System Tray when closing window"),
+            (self.cat_var, "Auto-sort by type (Archives / Videos / ISOs / Programs) when not prompted"),
+            (self.clip_var, "Monitor clipboard for downloadable URLs"),
+            (self.autostart_var, "Start SpeedForge minimized to tray when Windows signs in"),
+        ):
+            ttk.Checkbutton(folder_card, text=txt, variable=var, style="Card.TCheckbutton").pack(
+                fill=tk.X, anchor="w", pady=2
+            )
 
-        # Night-Mode Scheduler row
-        sched_box = ttk.Frame(frame)
-        sched_box.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(10, 4))
+        # Card 2: Night Schedule & Power
+        sched_card = _card("NIGHT SCHEDULE & POWER")
+        sched_box = ttk.Frame(sched_card, style="Card.TFrame")
+        sched_box.pack(fill=tk.X)
         ttk.Checkbutton(
-            sched_box, text="Night Schedule (HH:MM-HH:MM):", variable=self.sched_enabled_var
+            sched_box,
+            text="Night Schedule (HH:MM-HH:MM):",
+            variable=self.sched_enabled_var,
+            style="Card.TCheckbutton",
         ).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Entry(sched_box, textvariable=self.sched_window_var, width=14).pack(side=tk.LEFT, padx=(0, 12))
-        ttk.Label(sched_box, text="After finish:").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Label(sched_box, text="After finish:", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 6))
         ttk.Combobox(
             sched_box,
             textvariable=self.sched_power_var,
@@ -664,73 +856,58 @@ class SettingsDialog:
             width=10,
         ).pack(side=tk.LEFT)
 
-        # Runtime capabilities (FFmpeg & Torrents)
+        # Card 3: Runtime, Bridge & Updates
+        runtime_card = _card("RUNTIME, BRIDGE & UPDATES")
         ff_ok = is_ffmpeg_available()
         tor_ok = is_libtorrent_available()
-        cap_row = ttk.Frame(frame)
-        cap_row.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(10, 4))
+        cap_row = ttk.Frame(runtime_card, style="Card.TFrame")
+        cap_row.pack(fill=tk.X, pady=(0, 6))
         cap_text = (
             f"FFmpeg (HLS/DASH muxing): {'Ready' if ff_ok else 'Missing'}   •   "
             f"Torrents (libtorrent): {'Ready' if tor_ok else 'Not installed'}"
         )
-        ttk.Label(cap_row, text=cap_text, style="Muted.TLabel").pack(side=tk.LEFT)
+        cap_lbl = ttk.Label(cap_row, text=cap_text, style="CardMuted.TLabel")
+        cap_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        bind_wraplength(cap_lbl, min_width=220, pad=140)
         if not ff_ok:
-            tk.Button(
-                cap_row,
-                text="Install FFmpeg...",
-                command=self._install_ffmpeg,
-                bg=BG_CARD,
-                fg=ACCENT_BLUE,
-                relief="flat",
-                padx=8,
-                pady=2,
+            make_secondary_button(
+                cap_row, "Install FFmpeg...", self._install_ffmpeg, padx=8, pady=2, bg=BG_INPUT
             ).pack(side=tk.RIGHT)
 
         self.status_var = tk.StringVar(
             value=f"Extension Bridge: http://{self.server.host}:{self.server.port} (Native Host: com.dualdl.host)"
         )
-        ttk.Label(frame, textvariable=self.status_var, style="Muted.TLabel").grid(
-            row=8, column=0, columnspan=3, sticky="w", pady=(10, 6)
-        )
+        status_lbl = ttk.Label(runtime_card, textvariable=self.status_var, style="CardMuted.TLabel")
+        status_lbl.pack(fill=tk.X, anchor="w", pady=(2, 8))
+        bind_wraplength(status_lbl, min_width=240, pad=36)
 
-        tools_row = ttk.Frame(frame)
-        tools_row.grid(row=9, column=0, columnspan=3, sticky="w", pady=6)
-        tk.Button(
+        tools_row = ttk.Frame(runtime_card, style="Card.TFrame")
+        tools_row.pack(fill=tk.X)
+        make_secondary_button(
             tools_row,
-            text="Install Browser Native Host (Edge/Chrome/Firefox)",
-            command=self._install_native,
-            bg=BG_CARD,
-            fg=FG_TEXT,
-            relief="flat",
+            "Install Browser Native Host (Edge/Chrome/Firefox)",
+            self._install_native,
             padx=10,
             pady=5,
+            bg=BG_INPUT,
         ).pack(side=tk.LEFT, padx=(0, 8))
-        tk.Button(
+        self._update_btn = make_secondary_button(
             tools_row,
-            text="Check & Install Updates",
-            command=self._check_updates,
-            bg=BG_CARD,
-            fg=FG_TEXT,
-            relief="flat",
+            "Check & Install Updates",
+            self._check_updates,
             padx=10,
             pady=5,
-        ).pack(side=tk.LEFT)
+            bg=BG_INPUT,
+        )
+        self._update_btn.pack(side=tk.LEFT)
 
         bottom = ttk.Frame(self.win)
-        bottom.pack(fill=tk.X, padx=16, pady=(4, 14))
-        tk.Button(
-            bottom,
-            text="Save",
-            command=self._save,
-            bg=ACCENT_GREEN,
-            fg="#052e16",
-            font=("Segoe UI", 10, "bold"),
-            relief="flat",
-            padx=16,
-            pady=5,
-        ).pack(side=tk.RIGHT, padx=(8, 0))
-        tk.Button(
-            bottom, text="Cancel", command=self.win.destroy, bg=BORDER_COLOR, fg=FG_TEXT, relief="flat", padx=12, pady=5
+        bottom.pack(fill=tk.X, padx=18, pady=(4, 14))
+        make_primary_button(bottom, "Save", self._save, padx=18, pady=6, bold=True).pack(
+            side=tk.RIGHT, padx=(8, 0)
+        )
+        make_secondary_button(
+            bottom, "Cancel", self.win.destroy, padx=12, pady=6, bg=BG_INPUT
         ).pack(side=tk.RIGHT)
 
     def _browse(self) -> None:
@@ -757,7 +934,18 @@ class SettingsDialog:
         self.messagebox.showinfo("Install FFmpeg", f"Run in terminal:\n\n{cmd}", parent=self.win)
 
     def _check_updates(self) -> None:
+        if self._update_busy:
+            return
+        self._update_busy = True
+        with contextlib.suppress(Exception):
+            self._update_btn.configure(state=self.tk.DISABLED, text="Checking...")
         self.status_var.set("Checking GitHub Releases...")
+
+        def _restore_btn() -> None:
+            self._update_busy = False
+            with contextlib.suppress(Exception):
+                if self.win.winfo_exists():
+                    self._update_btn.configure(state=self.tk.NORMAL, text="Check & Install Updates")
 
         async def _check() -> None:
             info = None
@@ -771,6 +959,7 @@ class SettingsDialog:
                 err_msg = f"Update check failed: {exc}"
 
             def _apply_local() -> None:
+                _restore_btn()
                 if err_msg is not None or info is None:
                     msg = err_msg or "Update check failed"
                     self.app.enqueue_ui("status_msg", msg)

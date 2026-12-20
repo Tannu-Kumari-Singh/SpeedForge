@@ -14,33 +14,54 @@ _CLIPBOARD_EXT_RE = re.compile(
 
 
 def create_tray_icon_image(size: int = 64) -> Image.Image:
-    """Create a crisp dual-bar SpeedForge icon image in memory."""
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    """Create an anti-aliased Obsidian + Warm Parchment SpeedForge icon image."""
+    scale = 4
+    s = max(16, int(size) * scale)
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    pad = max(2, size // 16)
+
+    pad = max(4, s // 16)
+    radius = max(12, round(s * 0.22))
+    border_w = max(2, s // 48)
     draw.rounded_rectangle(
-        [pad, pad, size - pad, size - pad],
-        radius=max(6, size // 6),
-        fill=(15, 23, 42, 255),
-        outline=(56, 189, 248, 255),
-        width=max(2, size // 24),
+        [pad, pad, s - pad, s - pad],
+        radius=radius,
+        fill=(15, 14, 13, 255),        # Obsidian #0F0E0D
+        outline=(74, 68, 62, 255),     # Subtle warm charcoal edge
+        width=border_w,
     )
-    bar_w = max(4, size // 6)
-    left_x = size // 4 - bar_w // 2
-    right_x = (size * 3) // 4 - bar_w // 2
-    top_y = size // 5
-    bot_y = (size * 3) // 5
-    draw.rectangle([left_x, top_y, left_x + bar_w, bot_y], fill=(56, 189, 248, 255))
-    draw.rectangle([right_x, top_y, right_x + bar_w, bot_y], fill=(34, 197, 94, 255))
+
+    # Twin network stream bars converging into one download arrowhead
+    bar_w = max(6, round(s * 0.13))
+    left_cx = round(s * 0.34)
+    right_cx = round(s * 0.66)
+    top_y = round(s * 0.22)
+    bar_bot_y = round(s * 0.56)
+
+    draw.rounded_rectangle(
+        [left_cx - bar_w // 2, top_y, left_cx + bar_w // 2, bar_bot_y],
+        radius=max(3, bar_w // 4),
+        fill=(244, 239, 234, 255),     # Warm parchment #F4EFEA (Stream A)
+    )
+    draw.rounded_rectangle(
+        [right_cx - bar_w // 2, top_y, right_cx + bar_w // 2, bar_bot_y],
+        radius=max(3, bar_w // 4),
+        fill=(214, 205, 195, 255),     # Warm sand #D6CDC3 (Stream B)
+    )
+
+    arrow_top_y = round(s * 0.52)
+    tip_y = round(s * 0.80)
+    wing_pad = max(6, round(s * 0.12))
     draw.polygon(
         [
-            (size // 4, bot_y - 2),
-            ((size * 3) // 4, bot_y - 2),
-            (size // 2, (size * 4) // 5 + 2),
+            (left_cx - wing_pad, arrow_top_y),
+            (right_cx + wing_pad, arrow_top_y),
+            (s // 2, tip_y),
         ],
-        fill=(248, 250, 252, 255),
+        fill=(255, 255, 255, 255),     # Pure white #FFFFFF arrow
     )
-    return img
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    return img.resize((size, size), resample)
 
 
 def is_downloadable_clipboard_url(text: str) -> bool:

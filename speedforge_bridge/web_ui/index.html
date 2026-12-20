@@ -3,29 +3,44 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SpeedForge — Dual-Network Download Dashboard</title>
+  <title>SpeedForge — Multi-Interface Download Dashboard</title>
   <style>
     :root {
-      color-scheme: dark;
-      --bg: #090d16;
-      --surface: #111827;
-      --surface-2: #1e293b;
-      --border: #334155;
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --cyan: #38bdf8;
-      --green: #22c55e;
-      --amber: #f59e0b;
-      --red: #ef4444;
+      color-scheme: light;
+      --background: #F4EFEA;
+      --card: #FFFFFF;
+      --secondary: #FAF8F5;
+      --muted: #EBE5DC;
+      --muted-foreground: #6E6962;
+      --accent: #EAE3D9;
+      --foreground: #121212;
+      --primary: #0F0E0D;
+      --primary-foreground: #FFFFFF;
+      --border: #DFD7CE;
+      --ring: #0F0E0D;
+      --emerald: #059669;
+      --emerald-soft: #ECFDF5;
+      --emerald-border: #A7F3D0;
+      --amber: #B45309;
+      --amber-soft: #FFFBEB;
+      --amber-border: #FDE68A;
+      --red: #B91C1C;
+      --red-soft: #FEF2F2;
+      --red-border: #FECACA;
+      --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --shadow-xs: 0 1px 2px rgba(15, 14, 13, 0.04);
     }
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: radial-gradient(circle at top right, #0f1f3a 0%, var(--bg) 55%);
-      color: var(--text);
+      font-family: var(--font-sans);
+      background: var(--background);
+      color: var(--foreground);
       min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
     }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
     .container { max-width: 1080px; margin: 0 auto; padding: 24px 20px 48px; }
     header {
       display: flex;
@@ -34,129 +49,260 @@
       align-items: center;
       gap: 14px;
       margin-bottom: 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
     }
-    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
     .logo {
-      width: 38px;
-      height: 38px;
+      width: 40px;
+      height: 40px;
+      flex-shrink: 0;
       border-radius: 10px;
-      background: linear-gradient(135deg, #0ea5e9, #22c55e);
+      background: var(--primary);
       display: grid;
       place-items: center;
-      font-weight: 900;
-      color: #031525;
-      font-size: 16px;
+      font-weight: 800;
+      color: var(--primary-foreground);
+      font-size: 15px;
+      letter-spacing: -0.02em;
+      box-shadow: var(--shadow-xs);
     }
-    h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
-    .subtitle { font-size: 12px; color: var(--muted); }
+    .eyebrow {
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted-foreground);
+      margin-bottom: 2px;
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.2; }
+    .subtitle { font-size: 12px; color: var(--muted-foreground); }
+    .header-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .pill {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       font-size: 12px;
+      font-weight: 500;
       padding: 5px 11px;
       border-radius: 999px;
-      background: var(--surface-2);
+      background: var(--card);
       border: 1px solid var(--border);
+      color: var(--foreground);
+      box-shadow: var(--shadow-xs);
     }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
-    .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex-shrink: 0; }
+    .dot.ok { background: var(--emerald); }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       gap: 14px;
-      margin-bottom: 18px;
+      margin-bottom: 16px;
     }
     .card {
-      background: rgba(17, 24, 39, 0.9);
+      background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 16px;
+      box-shadow: var(--shadow-xs);
+      min-width: 0;
     }
-    .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-    .stat-val { font-size: 24px; font-weight: 700; color: var(--cyan); }
-    .stat-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
-    .spark-card { margin-bottom: 18px; }
-    svg#sparkline { width: 100%; height: 96px; display: block; }
+    .stat-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted-foreground);
+      margin-bottom: 6px;
+    }
+    .stat-val {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--foreground);
+    }
+    .stat-sub {
+      font-size: 12px;
+      color: var(--muted-foreground);
+      margin-top: 4px;
+      overflow-wrap: anywhere;
+    }
+    .spark-card { margin-bottom: 16px; }
+    svg#sparkline { width: 100%; height: 96px; display: block; overflow: visible; }
     .form-grid {
       display: grid;
-      grid-template-columns: 2fr 1fr auto;
+      grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
       gap: 10px;
       align-items: end;
     }
-    @media (max-width: 760px) { .form-grid { grid-template-columns: 1fr; } }
-    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
-    input, textarea, select {
-      width: 100%;
-      padding: 9px 11px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: #0b1220;
-      color: var(--text);
-      font-size: 13px;
-    }
-    button {
-      padding: 9px 14px;
-      border-radius: 8px;
-      border: none;
-      cursor: pointer;
-      font-weight: 600;
-      font-size: 13px;
-      background: var(--surface-2);
-      color: var(--text);
-    }
-    button:hover { filter: brightness(1.12); }
-    button.primary { background: linear-gradient(135deg, var(--cyan), var(--green)); color: #05202e; }
-    button.sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
-    button.danger { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    .form-grid > *, .advanced > * { min-width: 0; }
     .advanced {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 10px;
-      margin-top: 10px;
-      padding-top: 10px;
+      grid-template-columns: repeat(auto-fit, minmax(245px, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+      padding-top: 14px;
       border-top: 1px solid var(--border);
+      align-items: end;
     }
+    .inline-group { display: flex; gap: 6px; align-items: center; }
+    .inline-group input[type="text"],
+    .inline-group input[type="password"] { flex: 1; min-width: 0; }
+    .check-strip {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      align-items: center;
+      min-height: 36px;
+    }
+    label.field-label {
+      display: block;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted-foreground);
+      margin-bottom: 5px;
+    }
+    label.check-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0;
+      font-size: 13px;
+      color: var(--foreground);
+      cursor: pointer;
+    }
+    input, textarea, select {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--foreground);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    input:focus, textarea:focus, select:focus {
+      outline: none;
+      border-color: var(--ring);
+      background: var(--card);
+    }
+    input[type="checkbox"] {
+      width: auto;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--foreground);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    }
+    button:hover:not(:disabled) { background: var(--accent); border-color: #CEC4B8; }
+    button:focus-visible, a:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-foreground);
+      font-weight: 600;
+    }
+    button.primary:hover:not(:disabled) { background: #262422; border-color: #262422; }
+    button.danger {
+      background: var(--red-soft);
+      border-color: var(--red-border);
+      color: var(--red);
+    }
+    button.danger:hover:not(:disabled) { background: #FEE2E2; }
+    button.sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+    .token-banner {
+      border: 1px solid var(--amber-border);
+      background: var(--amber-soft);
+      margin-bottom: 16px;
+      display: none;
+    }
+    .token-title { font-weight: 600; font-size: 13px; color: var(--amber); margin-bottom: 8px; }
     .jobs-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
     .job-row {
-      background: var(--surface-2);
+      background: var(--secondary);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 12px 14px;
+      padding: 13px 15px;
     }
-    .job-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .job-title { font-weight: 600; font-size: 14px; word-break: break-all; }
+    .job-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+    .job-title { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; word-break: break-word; min-width: 0; flex: 1; }
     .status-tag {
       font-size: 11px;
-      font-weight: 700;
+      font-weight: 600;
       text-transform: uppercase;
-      padding: 2px 8px;
+      letter-spacing: 0.04em;
+      padding: 2px 9px;
       border-radius: 999px;
-      background: rgba(56, 189, 248, 0.16);
-      color: var(--cyan);
+      background: var(--accent);
+      border: 1px solid var(--border);
+      color: var(--foreground);
+      flex-shrink: 0;
     }
-    .status-tag.completed { background: rgba(34, 197, 94, 0.18); color: var(--green); }
-    .status-tag.failed { background: rgba(239, 68, 68, 0.18); color: var(--red); }
-    .status-tag.paused, .status-tag.awaiting_save { background: rgba(245, 158, 11, 0.18); color: var(--amber); }
+    .status-tag.completed { background: var(--emerald-soft); border-color: var(--emerald-border); color: var(--emerald); }
+    .status-tag.failed { background: var(--red-soft); border-color: var(--red-border); color: var(--red); }
+    .status-tag.paused, .status-tag.awaiting_save, .status-tag.waiting_schedule {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: var(--amber);
+    }
     .progress-track {
-      height: 8px;
-      background: #0b1220;
+      height: 6px;
+      background: var(--muted);
       border-radius: 999px;
       overflow: hidden;
-      margin: 9px 0;
+      margin: 10px 0;
     }
     .progress-fill {
       height: 100%;
-      background: linear-gradient(90deg, var(--cyan), var(--green));
+      background: var(--primary);
+      border-radius: 999px;
       transition: width 0.25s ease;
     }
-    .job-foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
-    .ifaces-split { font-size: 11px; color: var(--muted); margin-top: 6px; }
-    .token-banner {
-      border: 1px solid var(--amber);
-      background: rgba(245, 158, 11, 0.08);
-      margin-bottom: 18px;
-      display: none;
+    .progress-fill.done { background: var(--emerald); }
+    .job-foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted-foreground);
+    }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .ifaces-split { font-size: 11.5px; color: var(--muted-foreground); margin-top: 6px; overflow-wrap: anywhere; }
+    .ifaces-split.err { color: var(--red); font-weight: 500; }
+    .msg-bar { font-size: 12px; margin-top: 10px; min-height: 16px; color: var(--muted-foreground); }
+    .section-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .section-title { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
+    @media (max-width: 760px) {
+      .form-grid { grid-template-columns: 1fr; }
+      #addBtn { width: 100%; }
+    }
+    @media (max-width: 480px) {
+      .container { padding: 14px 12px 32px; }
+      .inline-group { flex-wrap: wrap; }
+      .inline-group input[type="text"],
+      .inline-group input[type="password"] { flex: 1 1 100%; }
+      header { padding-bottom: 12px; margin-bottom: 14px; }
+      .card { padding: 13px; }
     }
   </style>
 </head>
@@ -164,23 +310,24 @@
   <div class="container">
     <header>
       <div class="brand">
-        <div class="logo">SF</div>
+        <div class="logo" aria-hidden="true">SF</div>
         <div>
-          <h1>SpeedForge</h1>
-          <div class="subtitle">Multi-Interface Bandwidth Combiner (Wi-Fi + Phone 5G)</div>
+          <div class="eyebrow">Multi-Interface Bonding</div>
+          <h1>SpeedForge Dashboard</h1>
+          <div class="subtitle">Combine Wi-Fi + Phone USB Tethering into one fast download engine</div>
         </div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <div class="header-actions">
         <span class="pill"><span id="connDot" class="dot"></span><span id="connLabel">Connecting</span></span>
-        <span class="pill" id="capPill" style="color:var(--muted);">Checking tools...</span>
+        <span class="pill mono" id="capPill" style="color:var(--muted-foreground);">Checking tools...</span>
         <button class="sm" id="checkUpdateBtn">Check Updates</button>
         <button class="sm primary" id="installUpdateBtn" style="display:none;">Download &amp; Install Update</button>
       </div>
     </header>
 
     <div id="tokenCard" class="card token-banner">
-      <div style="font-weight:600;color:var(--amber);margin-bottom:6px;">Authenticate Local Dashboard</div>
-      <div style="display:flex;gap:8px;">
+      <div class="token-title">Authenticate Local Dashboard</div>
+      <div class="inline-group">
         <input type="password" id="tokenInput" placeholder="Paste daemon bearer token printed in terminal" />
         <button class="primary" id="saveTokenBtn">Connect</button>
       </div>
@@ -190,7 +337,7 @@
       <div class="card">
         <div class="stat-label">Combined Throughput</div>
         <div class="stat-val" id="totalSpeed">0.0 MB/s</div>
-        <div class="stat-sub" id="totalMbps">0 Mbps</div>
+        <div class="stat-sub mono" id="totalMbps">0.0 Mbps</div>
       </div>
       <div class="card">
         <div class="stat-label">Active Adapters</div>
@@ -206,64 +353,63 @@
 
     <div class="card spark-card">
       <div class="stat-label">Live Speed History (Last 60 Samples)</div>
-      <svg id="sparkline" viewBox="0 0 600 96" preserveAspectRatio="none">
-        <polyline id="sparkPoly" fill="none" stroke="#38bdf8" stroke-width="2.5" points="0,92 600,92" />
+      <svg id="sparkline" viewBox="0 0 600 96" preserveAspectRatio="none" aria-label="Live download speed history chart">
+        <line x1="0" y1="28" x2="600" y2="28" stroke="#EBE5DC" stroke-width="1" />
+        <line x1="0" y1="60" x2="600" y2="60" stroke="#EBE5DC" stroke-width="1" />
+        <polygon id="sparkArea" fill="#EBE5DC" opacity="0.65" points="0,92 600,92" />
+        <polyline id="sparkPoly" fill="none" stroke="#121212" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="0,92 600,92" />
       </svg>
     </div>
 
-    <div class="card" style="margin-bottom:18px;">
+    <div class="card" style="margin-bottom:16px;">
       <div class="form-grid">
         <div>
-          <label for="urlInput">Download URL (HTTP/HTTPS, .m3u8/.mpd, magnet:?, or media page)</label>
+          <label class="field-label" for="urlInput">Download URL (HTTP/HTTPS, .m3u8/.mpd, magnet:?, or media page)</label>
           <input id="urlInput" type="url" placeholder="https://fsn1-speed.hetzner.com/1GB.bin" />
         </div>
         <div>
-          <label for="filenameInput">Optional Output Filename</label>
+          <label class="field-label" for="filenameInput">Optional Output Filename</label>
           <input id="filenameInput" type="text" placeholder="auto-detect" />
         </div>
         <button class="primary" id="addBtn">Start Download</button>
       </div>
       <div class="advanced">
         <div>
-          <label for="saveDirInput">Save To Folder</label>
-          <div style="display:flex;gap:6px;">
+          <label class="field-label" for="saveDirInput">Save To Folder</label>
+          <div class="inline-group">
             <input id="saveDirInput" type="text" placeholder="Default Downloads folder" />
-            <button type="button" id="browseDirBtn" style="white-space:nowrap;">Browse...</button>
-            <button type="button" id="setDefaultBtn" style="white-space:nowrap;">Set Default</button>
+            <button type="button" id="browseDirBtn">Browse...</button>
+            <button type="button" id="setDefaultBtn">Set Default</button>
           </div>
         </div>
         <div>
-          <label for="mirrorsInput">Optional Mirrors (comma-separated URLs)</label>
+          <label class="field-label" for="mirrorsInput">Optional Mirrors (comma-separated URLs)</label>
           <input id="mirrorsInput" type="text" placeholder="https://nbg1-speed.hetzner.com/1GB.bin" />
         </div>
-        <div style="display:flex;gap:14px;align-items:center;padding-top:18px;">
-          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--text);">
-            <input type="checkbox" id="extractChk" style="width:auto;" /> Auto-extract zip/tar
-          </label>
-          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--text);">
-            <input type="checkbox" id="mediaChk" style="width:auto;" /> Media extractor (yt-dlp)
-          </label>
+        <div class="check-strip">
+          <label class="check-item"><input type="checkbox" id="extractChk" /> Auto-extract zip/tar</label>
+          <label class="check-item"><input type="checkbox" id="mediaChk" /> Media extractor (yt-dlp)</label>
         </div>
         <div>
-          <label for="schedWindowInput">Night Schedule Window (HH:MM-HH:MM)</label>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <input type="checkbox" id="schedEnabledChk" style="width:auto;" title="Enable Night Schedule" />
+          <label class="field-label" for="schedWindowInput">Night Schedule Window (HH:MM-HH:MM)</label>
+          <div class="inline-group">
+            <input type="checkbox" id="schedEnabledChk" title="Enable Night Schedule" />
             <input id="schedWindowInput" type="text" placeholder="01:00-07:00" />
-            <button type="button" id="saveSchedBtn" style="white-space:nowrap;">Save Schedule</button>
+            <button type="button" id="saveSchedBtn">Save Schedule</button>
           </div>
         </div>
         <div>
-          <label>Selected Network Adapters</label>
-          <div id="webIfaceChecks" style="display:flex;gap:10px;flex-wrap:wrap;font-size:12px;padding-top:6px;"></div>
+          <label class="field-label">Selected Network Adapters</label>
+          <div id="webIfaceChecks" class="check-strip" style="min-height:30px;font-size:12px;"></div>
         </div>
       </div>
-      <div id="addMsg" style="font-size:12px;margin-top:8px;color:var(--muted);"></div>
+      <div id="addMsg" class="msg-bar" aria-live="polite"></div>
     </div>
 
     <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <div style="font-weight:600;">Downloads</div>
-        <span class="subtitle" id="updateNotice"></span>
+      <div class="section-head">
+        <div class="section-title">Downloads</div>
+        <span class="subtitle mono" id="updateNotice"></span>
       </div>
       <div id="jobsList" class="jobs-list">
         <div class="subtitle" style="padding:12px 0;">No downloads yet.</div>
@@ -275,6 +421,7 @@
     const TOKEN_KEY = "speedforge_token";
     const historyBps = new Array(60).fill(0);
     let eventSource = null;
+    let lastWebIfacesSig = null;
 
     function getToken() {
       if (location.hash.startsWith("#token=")) {
@@ -329,8 +476,11 @@
         const x = (idx / 59) * 600;
         const y = 92 - (v / maxVal) * 84;
         return `${x.toFixed(1)},${y.toFixed(1)}`;
-      }).join(" ");
-      document.getElementById("sparkPoly").setAttribute("points", pts);
+      });
+      const polyStr = pts.join(" ");
+      document.getElementById("sparkPoly").setAttribute("points", polyStr);
+      const areaEl = document.getElementById("sparkArea");
+      if (areaEl) areaEl.setAttribute("points", `${polyStr} 600,92 0,92`);
     }
 
     function renderJobs(jobs) {
@@ -365,15 +515,15 @@
             <div class="job-title">${escHtml(job.filename || job.url)}</div>
             <span class="status-tag ${safeStatus}">${safeStatus}</span>
           </div>
-          <div class="progress-track"><div class="progress-fill" style="width:${safePct}%"></div></div>
+          <div class="progress-track"><div class="progress-fill ${job.status === "completed" ? "done" : ""}" style="width:${safePct}%"></div></div>
           <div class="job-foot">
-            <span>${fmtBytes(job.completed_bytes)} / ${job.total_size ? fmtBytes(job.total_size) : "?"} (${safePct}%)</span>
-            <span>${job.status === "downloading" ? fmtSpeed(job.speed_bps) + " (" + ((job.speed_bps * 8) / 1e6).toFixed(0) + " Mbps)" : ""}</span>
-            <div style="display:flex;gap:6px;" class="actions"></div>
+            <span class="mono">${fmtBytes(job.completed_bytes)} / ${job.total_size ? fmtBytes(job.total_size) : "?"} (${safePct}%)</span>
+            <span class="mono">${job.status === "downloading" ? fmtSpeed(job.speed_bps) + " (" + ((job.speed_bps * 8) / 1e6).toFixed(0) + " Mbps)" : ""}</span>
+            <div class="actions"></div>
           </div>
           ${job.save_dir ? `<div class="ifaces-split">Save folder: ${escHtml(job.save_dir)}</div>` : ""}
-          ${split ? `<div class="ifaces-split">${split}</div>` : ""}
-          ${job.error ? `<div class="ifaces-split" style="color:#fca5a5;">${escHtml(job.error)}</div>` : ""}
+          ${split ? `<div class="ifaces-split mono">${split}</div>` : ""}
+          ${job.error ? `<div class="ifaces-split err">${escHtml(job.error)}</div>` : ""}
         `;
 
         const act = row.querySelector(".actions");
@@ -381,7 +531,11 @@
           const b = document.createElement("button");
           b.textContent = text;
           b.className = cls;
-          b.onclick = async () => { await fn(); await refreshOnce(); };
+          b.onclick = async () => {
+            b.disabled = true;
+            try { await fn(); await refreshOnce(); }
+            finally { b.disabled = false; }
+          };
           act.appendChild(b);
         };
         if (job.status === "awaiting_save") {
@@ -424,14 +578,16 @@
 
     function renderWebIfaceCheckboxes(ifaces) {
       const box = document.getElementById("webIfaceChecks");
+      const sig = ifaces.map(i => `${i.name}|${i.ip}`).join(",");
+      if (sig === lastWebIfacesSig) return;
+      lastWebIfacesSig = sig;
       if (!ifaces.length) { box.textContent = "None"; return; }
       box.innerHTML = "";
       for (const iface of ifaces) {
         const lbl = document.createElement("label");
-        lbl.style.cssText = "display:inline-flex;align-items:center;gap:5px;margin:0;color:var(--text);cursor:pointer;";
+        lbl.className = "check-item";
         const cb = document.createElement("input");
         cb.type = "checkbox";
-        cb.style.width = "auto";
         cb.checked = !disabledWebIfaces.has(iface.name.toLowerCase());
         cb.onchange = () => {
           const low = iface.name.toLowerCase();
@@ -528,7 +684,7 @@
           saveDirTouched = true;
         }
       } catch (err) {
-        msg.style.color = "#ef4444";
+        msg.style.color = "#B91C1C";
         msg.textContent = err.message;
       }
     });
@@ -544,10 +700,10 @@
           body: JSON.stringify({ default_download_dir: dir })
         });
         saveDirTouched = false;
-        msg.style.color = "#22c55e";
+        msg.style.color = "#059669";
         msg.textContent = `Default download folder saved: ${dir}`;
       } catch (err) {
-        msg.style.color = "#ef4444";
+        msg.style.color = "#B91C1C";
         msg.textContent = err.message;
       }
     });
@@ -564,16 +720,17 @@
           })
         });
         schedTouched = false;
-        msg.style.color = "#22c55e";
+        msg.style.color = "#059669";
         msg.textContent = "Night Schedule settings saved!";
         await refreshOnce();
       } catch (err) {
-        msg.style.color = "#ef4444";
+        msg.style.color = "#B91C1C";
         msg.textContent = err.message;
       }
     });
 
     document.getElementById("addBtn").addEventListener("click", async () => {
+      const addBtn = document.getElementById("addBtn");
       const url = document.getElementById("urlInput").value.trim();
       const filename = document.getElementById("filenameInput").value.trim();
       const save_dir = document.getElementById("saveDirInput").value.trim();
@@ -582,7 +739,11 @@
       const extract = document.getElementById("extractChk").checked;
       const extract_media = document.getElementById("mediaChk").checked;
       const msg = document.getElementById("addMsg");
-      if (!url) { msg.textContent = "Please enter a URL."; return; }
+      if (!url) {
+        msg.style.color = "#B91C1C";
+        msg.textContent = "Please enter a URL.";
+        return;
+      }
       const allowed = [];
       for (const lbl of document.querySelectorAll("#webIfaceChecks label")) {
         const cb = lbl.querySelector("input");
@@ -590,6 +751,7 @@
         if (cb && cb.checked && sp) allowed.push(sp.textContent);
       }
       const totalChecks = document.querySelectorAll("#webIfaceChecks input").length;
+      addBtn.disabled = true;
       try {
         await api("/api/downloads", {
           method: "POST",
@@ -607,35 +769,43 @@
         });
         document.getElementById("urlInput").value = "";
         document.getElementById("filenameInput").value = "";
-        msg.style.color = "#22c55e";
+        msg.style.color = "#059669";
         msg.textContent = "Download queued!";
         await refreshOnce();
       } catch (err) {
-        msg.style.color = "#ef4444";
+        msg.style.color = "#B91C1C";
         msg.textContent = err.message;
+      } finally {
+        addBtn.disabled = false;
       }
     });
 
     document.getElementById("checkUpdateBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("checkUpdateBtn");
       const notice = document.getElementById("updateNotice");
       const instBtn = document.getElementById("installUpdateBtn");
+      btn.disabled = true;
       notice.textContent = "Checking GitHub Releases...";
       try {
         const res = await api("/api/updates");
         if (res.update_available) {
           notice.textContent = `Update available: v${res.latest_version} — ${res.release_url}`;
-          if (res.asset_url) instBtn.style.display = "inline-block";
+          if (res.asset_url) instBtn.style.display = "inline-flex";
         } else {
           notice.textContent = `Up to date (v${res.current_version})`;
           instBtn.style.display = "none";
         }
       } catch (err) {
         notice.textContent = `Update check error: ${err.message}`;
+      } finally {
+        btn.disabled = false;
       }
     });
 
     document.getElementById("installUpdateBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("installUpdateBtn");
       const notice = document.getElementById("updateNotice");
+      btn.disabled = true;
       notice.textContent = "Downloading & verifying SHA-256 update installer...";
       try {
         const res = await api("/api/updates/install", {
@@ -648,6 +818,8 @@
           : "Already up to date.";
       } catch (err) {
         notice.textContent = `Update install failed: ${err.message}`;
+      } finally {
+        btn.disabled = false;
       }
     });
 

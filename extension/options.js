@@ -18,10 +18,26 @@ async function load() {
   document.getElementById("excludedExts").value = (s.excludedExts || []).join(", ");
 }
 
+function showMsg(text, isError = false) {
+  const msg = document.getElementById("msg");
+  msg.style.color = isError ? "#B91C1C" : "#059669";
+  msg.textContent = text;
+}
+
 document.getElementById("save").addEventListener("click", async () => {
-  const port = Number(document.getElementById("port").value) || 9742;
+  const rawPort = Number(document.getElementById("port").value);
+  if (!Number.isInteger(rawPort) || rawPort < 1 || rawPort > 65535) {
+    showMsg("Port must be a whole number between 1 and 65535.", true);
+    return;
+  }
+  const rawMinMb = Number(document.getElementById("minSizeMb").value);
+  if (Number.isNaN(rawMinMb) || rawMinMb < 0) {
+    showMsg("Minimum file size must be 0 or greater.", true);
+    return;
+  }
+  const port = rawPort;
   const token = document.getElementById("token").value.trim();
-  const minSizeMb = Number(document.getElementById("minSizeMb").value) || 0;
+  const minSizeMb = rawMinMb;
   let mediaSnifferEnabled = document.getElementById("mediaSnifferEnabled").checked;
   if (mediaSnifferEnabled && chrome.permissions?.request) {
     try {
@@ -48,13 +64,12 @@ document.getElementById("save").addEventListener("click", async () => {
     excludedDomains,
     excludedExts
   });
-  const msg = document.getElementById("msg");
-  msg.style.color = "#22c55e";
-  msg.textContent = "Saved!";
+  showMsg("Saved!", false);
 });
 
 document.getElementById("pairCompanion").addEventListener("click", async () => {
-  const msg = document.getElementById("msg");
+  const btn = document.getElementById("pairCompanion");
+  btn.disabled = true;
   try {
     const res = await chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, { cmd: "ensure_daemon" });
     if (res && res.ok && res.token) {
@@ -62,21 +77,22 @@ document.getElementById("pairCompanion").addEventListener("click", async () => {
       await chrome.storage.local.set({ port, token: res.token, companionMode: res.mode || "full" });
       document.getElementById("port").value = port;
       document.getElementById("token").value = res.token;
-      msg.style.color = "#22c55e";
-      msg.textContent = "Companion paired and online!";
+      showMsg("Companion paired and online!", false);
       return;
     }
     throw new Error(res?.error || "Companion did not return credentials");
   } catch (err) {
-    msg.style.color = "#ef4444";
-    msg.textContent = `Not paired (${err.message}). Click Companion Setup Guide.`;
+    showMsg(`Not paired (${err.message}). Click Companion Setup Guide.`, true);
+  } finally {
+    btn.disabled = false;
   }
 });
 
 document.getElementById("testConn").addEventListener("click", async () => {
+  const btn = document.getElementById("testConn");
   const port = Number(document.getElementById("port").value) || 9742;
   const token = document.getElementById("token").value.trim();
-  const msg = document.getElementById("msg");
+  btn.disabled = true;
   try {
     const resp = await fetch(`http://127.0.0.1:${port}/api/interfaces`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -84,11 +100,11 @@ document.getElementById("testConn").addEventListener("click", async () => {
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
-    msg.style.color = "#22c55e";
-    msg.textContent = `Connected! ${(data.interfaces || []).length} adapter(s) ready.`;
+    showMsg(`Connected! ${(data.interfaces || []).length} adapter(s) ready.`, false);
   } catch (err) {
-    msg.style.color = "#ef4444";
-    msg.textContent = `Failed: ${err.message}`;
+    showMsg(`Failed: ${err.message}`, true);
+  } finally {
+    btn.disabled = false;
   }
 });
 
