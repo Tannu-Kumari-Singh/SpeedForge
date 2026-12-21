@@ -23,7 +23,9 @@ from speedforge_bridge.server import (
     load_or_create_server_token,
     run_queue_server,
 )
+from speedforge_core.adapter_stats import parse_iface_caps
 from speedforge_core.batch import parse_batch_file, run_batch_downloads
+from speedforge_core.benchmark import DEFAULT_BENCHMARK_URL, run_bonding_benchmark
 from speedforge_core.engine import download_file
 from speedforge_core.extractors import resolve_media_url
 from speedforge_core.interfaces import detect_interfaces, resolve_requested_interfaces
@@ -83,11 +85,12 @@ def print_interfaces_table(include_virtual: bool, include_ipv6: bool = False) ->
         else detect_interfaces(include_virtual=include_virtual)
     )
     if not ifaces:
-        console.print("[yellow]No active non-virtual IPv4 interfaces detected.[/yellow]")
+        label = "IPv4/IPv6" if include_ipv6 else "IPv4"
+        console.print(f"[yellow]No active non-virtual {label} interfaces detected.[/yellow]")
         return
     table = Table(title="Active Network Interfaces")
     table.add_column("Adapter Name", style="cyan")
-    table.add_column("IPv4 Address", style="bold green")
+    table.add_column("IP Address" if include_ipv6 else "IPv4 Address", style="bold green")
     table.add_column("Link Speed", justify="right")
     table.add_column("Win IfIndex", justify="right")
     table.add_column("DNS Servers")
@@ -142,6 +145,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--iface-workers",
         nargs="+",
         help="Per-interface initial workers, e.g. --iface-workers 'Ethernet 2=8' 'Wi-Fi=4'",
+    )
+    parser.add_argument(
+        "--iface-cap",
+        nargs="+",
+        help="Metered per-interface byte budget, e.g. --iface-cap 'Ethernet 2=2GB' 'Wi-Fi=500MB'",
     )
     parser.add_argument(
         "--no-auto-scale",
@@ -245,6 +253,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-per-iface-dns",
         action="store_true",
         help="Use default OS DNS instead of per-adapter DNS queries",
+    )
+    parser.add_argument(
+        "--doh",
+        action="store_true",
+        help="Enable opt-in DNS-over-HTTPS (1.1.1.1) fallback when adapter UDP DNS fails",
+    )
+    parser.add_argument(
+        "--proxy",
+        help="Optional HTTP/HTTPS/SOCKS5 proxy URL (disables direct interface pinning)",
+    )
+    parser.add_argument(
+        "--benchmark",
+        action="store_true",
+        help="Measure each adapter solo vs combined bonding throughput and exit",
+    )
+    parser.add_argument(
+        "--benchmark-url",
+        default=DEFAULT_BENCHMARK_URL,
+        help=f"Custom range-capable URL for --benchmark (default: {DEFAULT_BENCHMARK_URL})",
     )
     parser.add_argument(
         "--mirror",
@@ -530,6 +557,57 @@ def main() -> int:
         )
         return 0
 
+    if args.benchmark:
+        if sys.platform == "win32":
+            asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+        interfaces = resolve_requested_interfaces(
+            args.ips,
+            args.interfaces,
+            include_virtual=args.include_virtual,
+            include_ipv6=args.ipv6,
+        )
+        if not interfaces:
+            console.print("[red]Error:[/red] No active network interfaces found for benchmark.")
+            return 1
+        console.print(f"[cyan]Running bonding benchmark against:[/cyan] {args.benchmark_url}")
+        result = asyncio.run(
+            run_bonding_benchmark(
+                interfaces,
+                url=args.benchmark_url,
+                backend=args.backend,
+                ssl_setting=not args.insecure,
+                proxy=args.proxy,
+                per_iface_dns=not args.no_per_iface_dns,
+                use_doh=args.doh,
+            )
+        )
+        tbl = Table(title="SpeedForge Bonding Benchmark")
+        tbl.add_column("Link", style="cyan")
+        tbl.add_column("Speed (MB/s)", justify="right")
+        tbl.add_column("Speed (Mbps)", justify="right")
+        tbl.add_column("Transferred", justify="right")
+        tbl.add_column("Status")
+        for a in result["adapters"]:
+            bps = float(a["bps"] or 0.0)
+            tbl.add_row(
+                f"{a['name']} ({a['ip']})",
+                f"{bps / 1_000_000:.1f}",
+                f"{(bps * 8) / 1_000_000:.1f}",
+                f"{int(a['bytes']) / 1_000_000:.1f} MB",
+                "[red]" + a["error"][:40] + "[/red]" if a["error"] else "[green]OK[/green]",
+            )
+        cbps = float(result["combined_bps"] or 0.0)
+        tbl.add_row(
+            "[bold]COMBINED[/bold]",
+            f"[bold green]{cbps / 1_000_000:.1f}[/bold green]",
+            f"[bold green]{(cbps * 8) / 1_000_000:.1f}[/bold green]",
+            f"{int(result['combined_bytes']) / 1_000_000:.1f} MB",
+            f"[bold]{result['speedup_ratio']:.2f}x[/bold]",
+        )
+        console.print(tbl)
+        console.print(f"[dim]{result['note']}[/dim]")
+        return 0
+
     if args.tray:
         from speedforge_desktop.tray import SpeedForgeTrayApp
 
@@ -599,6 +677,7 @@ def main() -> int:
 
         headers = parse_headers(args.header)
         iface_workers_map = parse_iface_workers(args.iface_workers)
+        iface_caps_map = parse_iface_caps(args.iface_cap)
         if args.user_agent:
             headers["User-Agent"] = args.user_agent
 
@@ -648,6 +727,9 @@ def main() -> int:
                     include_virtual=args.include_virtual,
                     include_ipv6=args.ipv6,
                     backend=args.backend,
+                    iface_caps=iface_caps_map,
+                    proxy=args.proxy,
+                    use_doh=args.doh,
                     verbose=args.verbose,
                     reporter=reporter,
                 )
@@ -706,6 +788,8 @@ def main() -> int:
                     backend=args.backend,
                     per_iface_dns=not args.no_per_iface_dns,
                     reporter=reporter,
+                    proxy=args.proxy,
+                    use_doh=args.doh,
                 )
             )
         else:
@@ -738,6 +822,9 @@ def main() -> int:
                     strict_mirrors=args.strict_mirrors,
                     backend=args.backend,
                     stream_quality=args.quality,
+                    iface_caps=iface_caps_map,
+                    proxy=args.proxy,
+                    use_doh=args.doh,
                     verbose=args.verbose,
                     reporter=reporter,
                 )

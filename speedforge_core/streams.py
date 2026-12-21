@@ -104,10 +104,14 @@ async def _fetch_bytes(
         return await resp.read()
 
 
-def parse_hls_master(text: str, base_url: str, quality: str = "best") -> tuple[str, str | None]:
-    """Return (selected_video_playlist_url, optional_audio_playlist_url)."""
+def parse_hls_master_extended(
+    text: str, base_url: str, quality: str = "best"
+) -> tuple[str, str | None, list[tuple[str, str]]]:
+    """Return (video_playlist_url, optional_audio_playlist_url, [(lang_label, sub_playlist_url)])."""
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     audio_groups: dict[str, str] = {}
+    subtitles: list[tuple[str, str]] = []
+    seen_sub_urls: set[str] = set()
     variants: list[tuple[int, int, tuple[str, str | None]]] = []
 
     i = 0
@@ -115,10 +119,17 @@ def parse_hls_master(text: str, base_url: str, quality: str = "best") -> tuple[s
         ln = lines[i]
         if ln.startswith("#EXT-X-MEDIA:"):
             attrs = _parse_attr_list(ln.split(":", 1)[1])
-            if attrs.get("TYPE") == "AUDIO" and "URI" in attrs and "GROUP-ID" in attrs:
+            mtype = attrs.get("TYPE")
+            if mtype == "AUDIO" and "URI" in attrs and "GROUP-ID" in attrs:
                 gid = attrs["GROUP-ID"]
                 if gid not in audio_groups or attrs.get("DEFAULT") == "YES":
                     audio_groups[gid] = urljoin(base_url, attrs["URI"])
+            elif mtype == "SUBTITLES" and "URI" in attrs:
+                sub_url = urljoin(base_url, attrs["URI"])
+                if sub_url not in seen_sub_urls:
+                    seen_sub_urls.add(sub_url)
+                    label = attrs.get("LANGUAGE") or attrs.get("NAME") or f"sub{len(subtitles) + 1}"
+                    subtitles.append((sanitize_filename(label, fallback="sub"), sub_url))
         elif ln.startswith("#EXT-X-STREAM-INF:"):
             attrs = _parse_attr_list(ln.split(":", 1)[1])
             bw = int(attrs.get("BANDWIDTH", "0") or 0)
@@ -133,8 +144,15 @@ def parse_hls_master(text: str, base_url: str, quality: str = "best") -> tuple[s
         i += 1
 
     if not variants:
-        return base_url, None
-    return _select_quality_item(variants, quality)
+        return base_url, None, subtitles
+    v_url, a_url = _select_quality_item(variants, quality)
+    return v_url, a_url, subtitles
+
+
+def parse_hls_master(text: str, base_url: str, quality: str = "best") -> tuple[str, str | None]:
+    """Return (selected_video_playlist_url, optional_audio_playlist_url)."""
+    v_url, a_url, _subs = parse_hls_master_extended(text, base_url, quality=quality)
+    return v_url, a_url
 
 
 def parse_hls_media_playlist(text: str, base_url: str) -> list[SegmentSpec]:
@@ -420,15 +438,21 @@ async def _download_segment_track(
     reporter: ProgressReporter | None = None,
     external_stop_event: asyncio.Event | None = None,
     progress_callback: Callable[[dict], None] | None = None,
+    proxy: str | None = None,
+    use_doh: bool = False,
 ) -> list[Path]:
     seg_dir.mkdir(parents=True, exist_ok=True)
     queue: asyncio.Queue[tuple[SegmentSpec, int]] = asyncio.Queue()
     ordered_paths: list[Path] = []
 
+    preexisting_bytes = 0
     for seg in segments:
         seg_path = seg_dir / f"seg_{seg.index:06d}.bin"
         ordered_paths.append(seg_path)
-        if not seg_path.exists():
+        if seg_path.exists():
+            with contextlib.suppress(OSError):
+                preexisting_bytes += seg_path.stat().st_size
+        else:
             queue.put_nowait((seg, max_retries))
 
     if queue.empty():
@@ -440,22 +464,41 @@ async def _download_segment_track(
     sessions: list[BackendSession] = []
     resolvers: list[InterfaceAwareResolver] = []
     iface_bytes: dict[str, int] = {i.name: 0 for i in ifaces}
+    iface_last_bytes: dict[str, int] = {i.name: 0 for i in ifaces}
+    iface_last_rate_t: dict[str, float] = {i.name: time.monotonic() for i in ifaces}
+    iface_ema_bps: dict[str, float] = {i.name: 0.0 for i in ifaces}
+    iface_errors: dict[str, int] = {i.name: 0 for i in ifaces}
+    iface_quarantined_until: dict[str, float] = {i.name: 0.0 for i in ifaces}
     total_segs = len(segments)
     done_segs = total_segs - queue.qsize()
-    total_bytes_done = 0
+    total_bytes_done = preexisting_bytes
     track_t0 = time.monotonic()
     last_cb_time = 0.0
 
+    def _update_iface_rates(now_t: float, force: bool = False) -> None:
+        for i in ifaces:
+            dt = now_t - iface_last_rate_t[i.name]
+            if force and dt >= 0.05 or dt >= 0.5:
+                delta = max(0, iface_bytes[i.name] - iface_last_bytes[i.name])
+                inst = delta / max(dt, 0.001)
+                prev = iface_ema_bps[i.name]
+                iface_ema_bps[i.name] = inst if prev == 0.0 else (0.6 * prev + 0.4 * inst)
+                iface_last_bytes[i.name] = iface_bytes[i.name]
+                iface_last_rate_t[i.name] = now_t
+
     def _emit_progress(force: bool = False) -> None:
         nonlocal last_cb_time
+        now_t = time.monotonic()
+        _update_iface_rates(now_t, force=force)
         if progress_callback is None:
             return
-        now_t = time.monotonic()
         if not force and (now_t - last_cb_time) < 0.25:
             return
         last_cb_time = now_t
-        elapsed_t = max(now_t - track_t0, 0.001)
-        speed_bps = total_bytes_done / elapsed_t
+        combined_bps = sum(iface_ema_bps.values())
+        if combined_bps <= 0.0 and total_bytes_done > preexisting_bytes:
+            elapsed_t = max(now_t - track_t0, 0.001)
+            combined_bps = (total_bytes_done - preexisting_bytes) / elapsed_t
         est_total = (
             int((total_bytes_done / done_segs) * total_segs)
             if done_segs > 0 and total_bytes_done > 0
@@ -466,9 +509,15 @@ async def _download_segment_track(
                 {
                     "total_size": est_total,
                     "completed_bytes": total_bytes_done,
-                    "speed_bps": round(speed_bps, 1),
+                    "speed_bps": round(combined_bps, 1),
                     "interfaces": {
-                        i.name: {"ip": i.ip, "bytes": iface_bytes.get(i.name, 0), "bps": 0.0}
+                        i.name: {
+                            "ip": i.ip,
+                            "bytes": iface_bytes.get(i.name, 0),
+                            "bps": round(iface_ema_bps.get(i.name, 0.0), 1),
+                            "workers": workers_per_iface,
+                            "available": now_t >= iface_quarantined_until.get(i.name, 0.0),
+                        }
                         for i in ifaces
                     },
                 }
@@ -489,7 +538,11 @@ async def _download_segment_track(
             )
             iface_tasks = []
             for iface in ifaces:
-                res = InterfaceAwareResolver(iface) if (per_iface_dns and backend in ("auto", "aiohttp")) else None
+                res = (
+                    InterfaceAwareResolver(iface, use_doh=use_doh)
+                    if (per_iface_dns and not proxy and backend in ("auto", "aiohttp"))
+                    else None
+                )
                 if res is not None:
                     resolvers.append(res)
                 sess = create_backend_session(
@@ -500,6 +553,9 @@ async def _download_segment_track(
                     timeout_sec=timeout_sec,
                     headers=req_headers,
                     resolver=res,
+                    proxy=proxy,
+                    per_iface_dns=per_iface_dns,
+                    use_doh=use_doh,
                 )
                 sessions.append(sess)
                 iface_tasks.append(
@@ -511,6 +567,20 @@ async def _download_segment_track(
                 while not failures:
                     if external_stop_event is not None and external_stop_event.is_set():
                         return
+                    now_t = time.monotonic()
+                    if now_t < iface_quarantined_until.get(iface_obj.name, 0.0):
+                        other_healthy = any(
+                            other.name != iface_obj.name
+                            and now_t >= iface_quarantined_until.get(other.name, 0.0)
+                            for other in ifaces
+                        )
+                        if other_healthy and not queue.empty():
+                            if external_stop_event is not None:
+                                with contextlib.suppress(asyncio.TimeoutError):
+                                    await asyncio.wait_for(external_stop_event.wait(), timeout=0.5)
+                            else:
+                                await asyncio.sleep(0.5)
+                            continue
                     try:
                         seg, retries = queue.get_nowait()
                     except asyncio.QueueEmpty:
@@ -520,7 +590,18 @@ async def _download_segment_track(
                         if seg.key_uri:
                             async with key_lock:
                                 if seg.key_uri not in key_cache:
-                                    key_cache[seg.key_uri] = await _fetch_bytes(sess, seg.key_uri)
+                                    # Try primary session first, then fail over to alternate adapters
+                                    ordered_sessions = [sess] + [s for s in sessions if s is not sess]
+                                    key_err: Exception | None = None
+                                    for ks in ordered_sessions:
+                                        try:
+                                            key_cache[seg.key_uri] = await _fetch_bytes(ks, seg.key_uri)
+                                            key_err = None
+                                            break
+                                        except Exception as exc_k:
+                                            key_err = exc_k
+                                    if key_err is not None:
+                                        raise key_err
                                 key_bytes = key_cache[seg.key_uri]
                             raw = _decrypt_aes128(raw, key_bytes, seg.key_iv or (b"\x00" * 16))
                         tmp_seg = seg_dir / f"seg_{seg.index:06d}.tmp"
@@ -528,15 +609,61 @@ async def _download_segment_track(
                         safe_replace(tmp_seg, seg_dir / f"seg_{seg.index:06d}.bin")
                         done_segs += 1
                         total_bytes_done += len(raw)
+                        if done_segs == 1 or done_segs % 16 == 0:
+                            try:
+                                free_b = shutil.disk_usage(seg_dir).free
+                                est_rem = max(0, int((total_bytes_done / max(done_segs, 1)) * (total_segs - done_segs)))
+                                if free_b < est_rem:
+                                    failures.append(
+                                        f"Insufficient disk space: need ~{est_rem / (1024**2):.1f} MB, "
+                                        f"only {free_b / (1024**2):.1f} MB free."
+                                    )
+                                    return
+                            except OSError:
+                                pass
                         iface_bytes[iface_obj.name] = iface_bytes.get(iface_obj.name, 0) + len(raw)
+                        iface_errors[iface_obj.name] = 0
+                        iface_quarantined_until[iface_obj.name] = 0.0
+                        now_ok = time.monotonic()
+                        _update_iface_rates(now_ok)
+                        if_mbs = iface_ema_bps[iface_obj.name] / 1_000_000
+                        if_mbps = (iface_ema_bps[iface_obj.name] * 8) / 1_000_000
                         progress.update(total_task, advance=1)
-                        progress.update(iface_tid, advance=len(raw))
+                        progress.update(
+                            iface_tid,
+                            advance=len(raw),
+                            description=(
+                                f"[cyan]{iface_obj.short_name} ({iface_obj.ip}) "
+                                f"[w={workers_per_iface}][/cyan] "
+                                f"[bold]{if_mbs:.1f} MB/s ({if_mbps:.1f} Mbps)[/bold]"
+                            ),
+                        )
                         _emit_progress()
                     except Exception as exc:
                         if external_stop_event is not None and external_stop_event.is_set():
                             return
+                        iface_errors[iface_obj.name] = iface_errors.get(iface_obj.name, 0) + 1
+                        err_cnt = iface_errors[iface_obj.name]
+                        other_healthy = any(
+                            other.name != iface_obj.name
+                            and time.monotonic() >= iface_quarantined_until.get(other.name, 0.0)
+                            for other in ifaces
+                        )
+                        if err_cnt >= 3 and other_healthy:
+                            q_dur = min(2.0 * (err_cnt - 2), 15.0)
+                            iface_quarantined_until[iface_obj.name] = time.monotonic() + q_dur
+                            progress.update(
+                                iface_tid,
+                                description=f"[yellow]{iface_obj.short_name} ({iface_obj.ip}) [retrying]",
+                            )
                         if retries > 0:
                             await queue.put((seg, retries - 1))
+                            backoff = min(0.5 * (max_retries - retries + 1), 3.0)
+                            if external_stop_event is not None:
+                                with contextlib.suppress(asyncio.TimeoutError):
+                                    await asyncio.wait_for(external_stop_event.wait(), timeout=backoff)
+                            else:
+                                await asyncio.sleep(backoff)
                         else:
                             failures.append(f"Segment {seg.index} ({seg.url}): {exc}")
                     finally:
@@ -589,6 +716,8 @@ async def download_stream(
     reporter: ProgressReporter | None = None,
     external_stop_event: asyncio.Event | None = None,
     progress_callback: Callable[[dict], None] | None = None,
+    proxy: str | None = None,
+    use_doh: bool = False,
 ) -> Path:
     """Download HLS (.m3u8) or DASH (.mpd) streams in parallel across all active interfaces."""
     rep = resolve_reporter(reporter)
@@ -610,6 +739,9 @@ async def download_stream(
             ssl_setting=ssl_setting,
             timeout_sec=timeout_sec,
             headers=req_headers,
+            proxy=proxy,
+            per_iface_dns=per_iface_dns,
+            use_doh=use_doh,
         )
         try:
             async with sess.request("GET", url, allow_redirects=True) as resp:
@@ -626,8 +758,11 @@ async def download_stream(
         raise DownloadError(f"Failed to fetch stream manifest: {last_err}")
 
     tracks: dict[str, list[SegmentSpec]] = {}
+    subtitle_playlists: list[tuple[str, str]] = []
     if stream_kind == "hls":
-        v_url, a_url = parse_hls_master(manifest_text, manifest_final_url, quality=quality)
+        v_url, a_url, subtitle_playlists = parse_hls_master_extended(
+            manifest_text, manifest_final_url, quality=quality
+        )
         sess = create_backend_session(
             backend,
             iface=manifest_iface,
@@ -635,6 +770,9 @@ async def download_stream(
             ssl_setting=ssl_setting,
             timeout_sec=timeout_sec,
             headers=req_headers,
+            proxy=proxy,
+            per_iface_dns=per_iface_dns,
+            use_doh=use_doh,
         )
         try:
             if v_url != manifest_final_url:
@@ -687,6 +825,8 @@ async def download_stream(
             reporter=rep,
             external_stop_event=external_stop_event,
             progress_callback=progress_callback,
+            proxy=proxy,
+            use_doh=use_doh,
         )
         joined = seg_root / f"{kind}.joined.part"
         await asyncio.to_thread(_concat_files, seg_paths, joined)
@@ -714,8 +854,17 @@ async def download_stream(
                 subprocess.run, mux_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
             )
             if proc.returncode != 0:
-                raise DownloadError(f"ffmpeg mux failed: {proc.stderr.decode(errors='replace')[:300]}")
-            safe_replace(part_path, final_path)
+                err_msg = proc.stderr.decode(errors="replace")[:300].strip()
+                v_out = final_path.with_name(f"{final_path.stem}.video{final_path.suffix}")
+                a_out = final_path.with_name(f"{final_path.stem}.audio{final_path.suffix}")
+                safe_replace(track_files["video"], v_out)
+                safe_replace(track_files["audio"], a_out)
+                rep.log(
+                    f"[yellow]ffmpeg mux failed ({err_msg}); saved separate tracks: {v_out} and {a_out}[/yellow]"
+                )
+                final_path = v_out
+            else:
+                safe_replace(part_path, final_path)
         else:
             v_out = final_path.with_name(f"{final_path.stem}.video{final_path.suffix}")
             a_out = final_path.with_name(f"{final_path.stem}.audio{final_path.suffix}")
@@ -727,6 +876,37 @@ async def download_stream(
             final_path = v_out
 
     shutil.rmtree(seg_root, ignore_errors=True)
+
+    # Save HLS subtitle sidecars (.vtt) when present
+    if subtitle_playlists:
+        sub_sess = create_backend_session(
+            backend,
+            iface=manifest_iface,
+            limit=2,
+            ssl_setting=ssl_setting,
+            timeout_sec=timeout_sec,
+            headers=req_headers,
+            proxy=proxy,
+            per_iface_dns=per_iface_dns,
+            use_doh=use_doh,
+        )
+        try:
+            for lang_label, sub_url in subtitle_playlists:
+                with contextlib.suppress(Exception):
+                    sub_raw = await _fetch_bytes(sub_sess, sub_url)
+                    sub_text = sub_raw.decode("utf-8", errors="replace")
+                    if "#EXTM3U" in sub_text:
+                        sub_segs = parse_hls_media_playlist(sub_text, sub_url)
+                        chunks_out: list[bytes] = []
+                        for s_spec in sub_segs:
+                            chunks_out.append(await _fetch_bytes(sub_sess, s_spec.url, s_spec.byte_range))
+                        sub_raw = b"\n".join(chunks_out)
+                    sub_path = final_path.with_name(f"{final_path.stem}.{lang_label}.vtt")
+                    sub_path.write_bytes(sub_raw)
+                    rep.log(f"[cyan]Saved subtitle track:[/cyan] {sub_path.name}")
+        finally:
+            await sub_sess.close()
+
     elapsed = max(time.monotonic() - t0, 0.001)
     size_mb = final_path.stat().st_size / (1024 * 1024) if final_path.exists() else 0.0
     rep.log(

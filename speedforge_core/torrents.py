@@ -7,8 +7,65 @@ import importlib.util
 from pathlib import Path
 import time
 
-from .models import DownloadError, InterfaceInfo
+from .models import APP_VERSION, DownloadError, InterfaceInfo
 from .progress import ProgressReporter, resolve_reporter
+from .storage import safe_unlink
+
+
+def _resume_file_for(output_dir: Path, target: str) -> Path:
+    import hashlib
+
+    key = hashlib.sha256(target.strip().encode("utf-8", errors="ignore")).hexdigest()[:16]
+    return output_dir / f".speedforge_{key}.fastresume"
+
+
+def _set_torrent_param(params, key: str, value) -> None:
+    if isinstance(params, dict):
+        params[key] = value
+    else:
+        setattr(params, key, value)
+
+
+def _load_torrent_params(lt, target: str, resume_path: Path, output_dir: Path):
+    is_magnet = target.lower().startswith("magnet:?")
+    if resume_path.exists():
+        with contextlib.suppress(Exception):
+            raw_resume = resume_path.read_bytes()
+            if hasattr(lt, "read_resume_data"):
+                params = lt.read_resume_data(raw_resume)
+                if not is_magnet:
+                    _set_torrent_param(params, "ti", lt.torrent_info(target))
+                _set_torrent_param(params, "save_path", str(output_dir))
+                return params
+            params = lt.parse_magnet_uri(target) if is_magnet else {"ti": lt.torrent_info(target)}
+            _set_torrent_param(params, "resume_data", raw_resume)
+            _set_torrent_param(params, "save_path", str(output_dir))
+            return params
+    params = lt.parse_magnet_uri(target) if is_magnet else {"ti": lt.torrent_info(target)}
+    _set_torrent_param(params, "save_path", str(output_dir))
+    return params
+
+
+def _save_fastresume(ses, handle, resume_path: Path) -> None:
+    with contextlib.suppress(Exception):
+        handle.save_resume_data()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            alerts = ses.pop_alerts()
+            for alert in alerts:
+                if hasattr(alert, "params"):
+                    import libtorrent as lt
+
+                    data = lt.write_resume_data_buf(alert.params)
+                    resume_path.write_bytes(data)
+                    return
+                if hasattr(alert, "resume_data"):
+                    import libtorrent as lt
+
+                    data = lt.bencode(alert.resume_data)
+                    resume_path.write_bytes(data)
+                    return
+            time.sleep(0.05)
 
 
 def is_libtorrent_available() -> bool:
@@ -43,17 +100,19 @@ async def download_torrent(
     output_dir.mkdir(parents=True, exist_ok=True)
     iface_list = ",".join(i.ip for i in candidates)
     settings = {
-        "user_agent": "SpeedForge/1.0",
+        "user_agent": f"SpeedForge/{APP_VERSION}",
         "listen_interfaces": ",".join(f"{i.ip}:0" for i in candidates) if candidates else "0.0.0.0:0",
+        "alert_mask": getattr(lt.alert.category_t, "storage_notification", 0),
     }
     if iface_list:
         settings["outgoing_interfaces"] = iface_list
 
     ses = lt.session(settings)
-    params = lt.parse_magnet_uri(target) if target.lower().startswith("magnet:?") else {"ti": lt.torrent_info(target)}
-    params["save_path"] = str(output_dir)
+    resume_path = _resume_file_for(output_dir, target)
+    params = _load_torrent_params(lt, target, resume_path, output_dir)
     handle = ses.add_torrent(params)
 
+    completed = False
     rep.log(f"[cyan]Starting dual-interface torrent on:[/cyan] {iface_list or 'default'}")
     try:
         while True:
@@ -61,23 +120,45 @@ async def download_torrent(
                 raise KeyboardInterrupt()
             st = handle.status()
             if progress_callback is not None:
+                iface_map = {
+                    i.name: {
+                        "ip": i.ip,
+                        "bytes": 0,
+                        "bps": 0.0,
+                        "workers": 0,
+                        "available": True,
+                    }
+                    for i in candidates
+                }
+                ip_to_name = {i.ip: i.name for i in candidates}
+                with contextlib.suppress(Exception):
+                    for peer in handle.get_peer_info():
+                        local_ep = getattr(peer, "local_endpoint", None)
+                        local_ip = local_ep[0] if isinstance(local_ep, tuple) and local_ep else None
+                        if local_ip in ip_to_name:
+                            entry = iface_map[ip_to_name[local_ip]]
+                            entry["bytes"] += int(getattr(peer, "total_download", 0) or 0)
+                            entry["bps"] += float(getattr(peer, "payload_down_rate", 0.0) or 0.0)
+                            entry["workers"] += 1
                 progress_callback(
                     {
                         "total_size": int(st.total_wanted or 0),
                         "completed_bytes": int(st.total_wanted_done or 0),
                         "speed_bps": float(st.download_rate or 0.0),
-                        "interfaces": {
-                            i.name: {"ip": i.ip, "bytes": 0, "bps": 0.0} for i in candidates
-                        },
+                        "interfaces": iface_map,
                     }
                 )
             if st.is_seeding or (st.total_wanted > 0 and st.total_wanted_done >= st.total_wanted):
-                name = st.name or "torrent_download"
+                completed = True
+                safe_unlink(resume_path)
+                name = (getattr(st, "name", "") or "").strip() or "torrent_download"
                 result_path = output_dir / name
                 rep.log(f"[bold green]Torrent complete:[/bold green] {result_path}")
                 return result_path
             await asyncio.sleep(0.5)
     finally:
+        if not completed:
+            _save_fastresume(ses, handle, resume_path)
         with contextlib.suppress(Exception):
             ses.pause()
         time.sleep(0.05)

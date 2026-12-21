@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import random
 import socket
 import struct
 import time
 from typing import Any
+from urllib.parse import quote
+import urllib.request
 
 import aiohttp
 import aiohttp.abc
@@ -136,18 +139,99 @@ async def query_dns_over_interface(
             transport.close()
 
 
+async def query_doh(
+    hostname: str,
+    *,
+    qtype: int = _DNS_TYPE_A,
+    endpoint: str = "https://1.1.1.1/dns-query",
+    timeout_sec: float = 4.0,
+) -> tuple[list[str], int]:
+    """Resolve A/AAAA records via DNS-over-HTTPS (JSON wire format) as an opt-in fallback."""
+    rtype_name = "AAAA" if qtype == _DNS_TYPE_AAAA else "A"
+    url = f"{endpoint}?name={quote(hostname.strip().rstrip('.'))}&type={rtype_name}"
+
+    def _fetch_sync() -> dict[str, Any]:
+        req = urllib.request.Request(
+            url,
+            headers={"Accept": "application/dns-json", "User-Agent": "SpeedForge"},
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout_sec) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+    payload = await asyncio.to_thread(_fetch_sync)
+    if int(payload.get("Status", 1) or 0) != 0:
+        return [], 60
+    ips: list[str] = []
+    min_ttl = 60
+    for ans in payload.get("Answer") or []:
+        if int(ans.get("type", 0) or 0) != qtype:
+            continue
+        data = str(ans.get("data") or "").strip()
+        try:
+            ipaddress.ip_address(data)
+        except ValueError:
+            continue
+        ips.append(data)
+        min_ttl = min(min_ttl, max(10, int(ans.get("TTL", 60) or 60)))
+    return ips, min_ttl
+
+
+async def resolve_host_for_interface(
+    hostname: str,
+    iface: InterfaceInfo,
+    *,
+    family: socket.AddressFamily = socket.AF_INET,
+    dns_port: int = 53,
+    use_doh: bool = False,
+    doh_endpoint: str = "https://1.1.1.1/dns-query",
+) -> list[str]:
+    """Resolve hostname via adapter DNS servers (with optional DoH fallback), returning IP strings."""
+    try:
+        ip_obj = ipaddress.ip_address(hostname.split("%")[0])
+        return [str(ip_obj)]
+    except ValueError:
+        pass
+    qtype = _DNS_TYPE_AAAA if family == socket.AF_INET6 else _DNS_TYPE_A
+    target_ver = 6 if qtype == _DNS_TYPE_AAAA else 4
+    dns_candidates = [
+        d for d in iface.dns_servers if ipaddress.ip_address(d).version == target_ver
+    ]
+    for dns_srv in dns_candidates:
+        try:
+            found, _ttl = await query_dns_over_interface(
+                hostname, iface, dns_srv, qtype=qtype, dns_port=dns_port
+            )
+            if found:
+                return found
+        except Exception:
+            continue
+    if use_doh:
+        try:
+            found, _ttl = await query_doh(hostname, qtype=qtype, endpoint=doh_endpoint)
+            if found:
+                return found
+        except Exception:
+            pass
+    return []
+
+
 class InterfaceAwareResolver(aiohttp.abc.AbstractResolver):
-    """Per-interface DNS resolver using adapter DNS servers with OS fallback and CDN IP rotation."""
+    """Per-interface DNS resolver using adapter DNS servers with optional DoH and OS fallback."""
 
     def __init__(
         self,
         iface: InterfaceInfo,
         dns_port: int = 53,
         rotate_ips: bool = True,
+        use_doh: bool = False,
+        doh_endpoint: str = "https://1.1.1.1/dns-query",
     ) -> None:
         self.iface = iface
         self.dns_port = dns_port
         self.rotate_ips = rotate_ips
+        self.use_doh = use_doh
+        self.doh_endpoint = doh_endpoint
         self._fallback = aiohttp.ThreadedResolver()
         self._cache: dict[tuple[str, int], tuple[list[str], float]] = {}
         self._rr_index: dict[str, int] = {}
@@ -202,6 +286,15 @@ class InterfaceAwareResolver(aiohttp.abc.AbstractResolver):
                             break
                     except Exception:
                         continue
+
+            if not ips and self.use_doh:
+                try:
+                    found, ttl = await query_doh(host, qtype=qtype, endpoint=self.doh_endpoint)
+                    if found:
+                        ips = found
+                        self._cache[(host, qtype)] = (found, now + min(ttl, 300))
+                except Exception:
+                    pass
 
             if ips:
                 ordered = list(ips)

@@ -702,6 +702,49 @@
       .inline-group input[type="text"],
       .inline-group input[type="password"] { flex: 1 1 100%; }
     }
+    .drop-zone {
+      border: 1.5px dashed var(--border-strong);
+      border-radius: 9px;
+      padding: 12px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted-foreground);
+      background: var(--secondary);
+      margin-top: 8px;
+      cursor: pointer;
+    }
+    .drop-zone.dragover { border-color: var(--emerald); color: var(--emerald-dark); background: var(--emerald-soft); }
+    .bulk-textarea {
+      width: 100%;
+      min-height: 92px;
+      resize: vertical;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--card);
+      color: var(--foreground);
+    }
+    .bench-row { margin-bottom: 10px; }
+    .bench-head { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 4px; }
+    .bench-track { height: 9px; background: var(--muted); border-radius: 999px; overflow: hidden; }
+    .bench-fill { height: 100%; border-radius: 999px; background: var(--emerald); }
+    .bench-fill.combined { background: var(--foreground); }
+    .hist-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--secondary);
+      font-size: 12px;
+    }
+    .hist-name { font-weight: 600; overflow-wrap: anywhere; }
+    .hist-meta { font-family: var(--font-mono); font-size: 11px; color: var(--muted-foreground); white-space: nowrap; }
+    .queue-chip.saved { background: var(--emerald-soft); border-color: var(--emerald-border); color: var(--emerald-dark); cursor: pointer; }
   </style>
 </head>
 <body>
@@ -714,6 +757,14 @@
       <div class="header-actions">
         <span class="pill"><span id="connDot" class="dot"></span><span id="connLabel">Connecting</span></span>
         <button id="updatePill" class="pill update-pill" style="display:none;"></button>
+        <button id="openBenchBtn" title="Test Wi-Fi vs 5G bonding throughput">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+          Bonding Test
+        </button>
+        <button id="openHistoryBtn" title="View download history & time saved">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+          History
+        </button>
         <button id="openSettingsBtn">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           Settings
@@ -762,6 +813,9 @@
         <div class="queue-pills" id="completedCount">
           <span class="queue-chip done">0 completed</span>
           <span class="queue-chip">0 total</span>
+        </div>
+        <div class="queue-pills" id="historySummaryRow" style="display:none;">
+          <button type="button" class="queue-chip saved" id="historyChip" title="Open download history"></button>
         </div>
       </div>
     </div>
@@ -826,8 +880,17 @@
         <button class="modal-close" id="closeAddModal" aria-label="Close">&times;</button>
       </div>
       <div class="field">
-        <label class="field-label" for="urlInput">Download URL</label>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+          <label class="field-label" for="urlInput" id="urlFieldLabel" style="margin:0;">Download URL</label>
+          <button type="button" class="sm" id="bulkToggleBtn" style="padding:2px 8px;font-size:11px;">Bulk / .txt</button>
+        </div>
         <input id="urlInput" type="url" placeholder="https://example.com/file.iso, .m3u8, or magnet:?" />
+        <div id="bulkWrap" style="display:none;">
+          <textarea id="bulkUrlArea" class="bulk-textarea" placeholder="One URL per line (optional: https://... | custom_name.bin)"></textarea>
+          <div id="bulkDropZone" class="drop-zone">Drop a .txt URL list here, or click to pick a file</div>
+          <input id="bulkFileInput" type="file" accept=".txt,text/plain" style="display:none;" />
+          <div id="bulkCountNote" style="font-size:11.5px;color:var(--muted-foreground);margin-top:4px;"></div>
+        </div>
       </div>
       <div class="field">
         <label class="field-label" for="filenameInput">Save As (optional)</label>
@@ -865,6 +928,42 @@
         <button type="button" id="cancelAddBtn">Cancel</button>
         <button type="button" id="addPausedBtn">Add Paused</button>
         <button type="button" class="primary" id="addStartBtn">Start Download</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bonding Benchmark Modal -->
+  <div id="benchmarkModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="benchModalTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="benchModalTitle" class="modal-title">Bonding Speed Test</h2>
+        <button class="modal-close" id="closeBenchModal" aria-label="Close">&times;</button>
+      </div>
+      <div class="field">
+        <label class="field-label" for="benchUrlInput">Test URL (Range-capable)</label>
+        <input id="benchUrlInput" type="url" value="https://fsn1-speed.hetzner.com/100MB.bin" />
+      </div>
+      <div id="benchResults" style="margin:10px 0;"></div>
+      <div id="benchMsg" class="modal-msg" aria-live="polite"></div>
+      <div class="modal-foot">
+        <button type="button" id="cancelBenchBtn">Close</button>
+        <button type="button" class="primary" id="runBenchBtn">Run Test (~4s / link)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- History Modal -->
+  <div id="historyModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="historyModalTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="historyModalTitle" class="modal-title">Download History &amp; Time Saved</h2>
+        <button class="modal-close" id="closeHistoryModal" aria-label="Close">&times;</button>
+      </div>
+      <div id="historySummaryBox" style="font-size:12.5px;color:var(--muted-foreground);margin-bottom:10px;"></div>
+      <div id="historyList" style="display:flex;flex-direction:column;gap:7px;max-height:320px;overflow-y:auto;"></div>
+      <div class="modal-foot">
+        <button type="button" id="clearHistoryBtn" class="danger">Clear History</button>
+        <button type="button" class="primary" id="closeHistoryDoneBtn">Done</button>
       </div>
     </div>
   </div>
@@ -1693,12 +1792,110 @@
       }
     }
 
+    let bulkMode = false;
+
+    function parseBulkLines(raw) {
+      return String(raw || "")
+        .split(/\r?\n/)
+        .map(s => s.trim())
+        .filter(s => s && !s.startsWith("#"));
+    }
+
+    function setBulkMode(on) {
+      bulkMode = Boolean(on && !confirmingJob);
+      document.getElementById("urlInput").style.display = bulkMode ? "none" : "block";
+      document.getElementById("filenameInput").closest(".field").style.display = bulkMode ? "none" : "block";
+      document.getElementById("bulkWrap").style.display = bulkMode ? "block" : "none";
+      document.getElementById("urlFieldLabel").textContent = bulkMode ? "Bulk URLs (one per line)" : "Download URL";
+      document.getElementById("bulkToggleBtn").textContent = bulkMode ? "Single URL" : "Bulk / .txt";
+      updateBulkCount();
+    }
+
+    function updateBulkCount() {
+      const count = parseBulkLines(document.getElementById("bulkUrlArea").value).length;
+      document.getElementById("bulkCountNote").textContent = count ? `${count} URL(s) ready to queue` : "";
+    }
+
+    function formatSavedDuration(sec) {
+      const s = Math.round(Number(sec) || 0);
+      if (s <= 0) return "";
+      if (s < 60) return `${s}s saved`;
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      if (m < 60) return r ? `${m}m ${r}s saved` : `${m}m saved`;
+      const h = Math.floor(m / 60);
+      return `${h}h ${m % 60}m saved`;
+    }
+
+    async function refreshHistorySummary() {
+      try {
+        const res = await api("/api/history");
+        const sum = res.summary || {};
+        const row = document.getElementById("historySummaryRow");
+        const chip = document.getElementById("historyChip");
+        if (sum.total_jobs > 0) {
+          const savedTxt = formatSavedDuration(sum.total_time_saved_sec);
+          chip.textContent = savedTxt ? `${fmtBytes(sum.total_bytes)} · ${savedTxt}` : `${fmtBytes(sum.total_bytes)} across ${sum.total_jobs}`;
+          row.style.display = "flex";
+        } else {
+          row.style.display = "none";
+        }
+        return res;
+      } catch {
+        return null;
+      }
+    }
+
+    async function openHistoryModal() {
+      document.getElementById("historyModal").classList.add("open");
+      const box = document.getElementById("historySummaryBox");
+      const list = document.getElementById("historyList");
+      box.textContent = "Loading history...";
+      list.innerHTML = "";
+      const res = await refreshHistorySummary();
+      if (!res) { box.textContent = "Could not load history."; return; }
+      const sum = res.summary || {};
+      const savedTxt = formatSavedDuration(sum.total_time_saved_sec) || "0s saved";
+      box.textContent = `${sum.total_jobs || 0} completed · ${fmtBytes(sum.total_bytes || 0)} total · avg ${fmtSpeed(sum.avg_speed_bps || 0)} · ${savedTxt}`;
+      const entries = res.entries || [];
+      if (!entries.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.textContent = "No completed downloads recorded yet.";
+        list.appendChild(empty);
+        return;
+      }
+      for (const e of entries.slice(0, 60)) {
+        const row = document.createElement("div");
+        row.className = "hist-item";
+        const savedOne = formatSavedDuration(e.time_saved_sec);
+        row.innerHTML = `<div class="hist-name">${escHtml(e.filename || e.url)}</div><div class="hist-meta">${fmtBytes(e.total_bytes)} · ${fmtSpeed(e.avg_bps)}${savedOne ? " · " + escHtml(savedOne) : ""}</div>`;
+        list.appendChild(row);
+      }
+    }
+
+    function closeHistoryModal() {
+      document.getElementById("historyModal").classList.remove("open");
+    }
+
+    function openBenchModal() {
+      document.getElementById("benchMsg").textContent = "";
+      document.getElementById("benchmarkModal").classList.add("open");
+    }
+
+    function closeBenchModal() {
+      document.getElementById("benchmarkModal").classList.remove("open");
+    }
+
     function openAddModal({ initialUrl = "", existingJob = null } = {}) {
       confirmingJob = existingJob;
       document.getElementById("addModalTitle").textContent = existingJob ? "Save Incoming Download" : "New Download";
       const urlInp = document.getElementById("urlInput");
       urlInp.value = existingJob ? existingJob.url : initialUrl;
       urlInp.readOnly = Boolean(existingJob);
+      document.getElementById("bulkToggleBtn").style.display = existingJob ? "none" : "inline-flex";
+      document.getElementById("bulkUrlArea").value = "";
+      setBulkMode(false);
       document.getElementById("filenameInput").value =
         existingJob && existingJob.filename && existingJob.filename !== "pending" ? existingJob.filename : "";
       document.getElementById("saveDirInput").value =
@@ -1750,6 +1947,7 @@
     async function submitAdd(startNow) {
       const msg = document.getElementById("addMsg");
       const url = document.getElementById("urlInput").value.trim();
+      const bulkUrls = bulkMode ? parseBulkLines(document.getElementById("bulkUrlArea").value) : [];
       const filename = document.getElementById("filenameInput").value.trim();
       const save_dir = document.getElementById("saveDirInput").value.trim();
       const mirrors = document.getElementById("mirrorsInput").value.split(",").map(s => s.trim()).filter(Boolean);
@@ -1757,7 +1955,13 @@
       const extract_media = document.getElementById("mediaChk").checked;
       const remember_default = document.getElementById("rememberDefaultChk").checked;
       const ask_where_to_save = document.getElementById("alwaysAskAddChk").checked;
-      if (!url) {
+      if (bulkMode) {
+        if (!bulkUrls.length) {
+          msg.style.color = "#B91C1C";
+          msg.textContent = "Paste at least one URL or drop a .txt file.";
+          return;
+        }
+      } else if (!url) {
         msg.style.color = "#B91C1C";
         msg.textContent = "Please enter a valid download URL.";
         return;
@@ -1799,22 +2003,37 @@
               body: JSON.stringify({ default_download_dir: save_dir, ask_where_to_save }),
             });
           }
-          await api("/api/downloads", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              url,
-              filename: filename || undefined,
-              save_dir: save_dir || undefined,
-              mirrors,
-              extract,
-              extract_media,
-              allowed_interfaces: (allowed.length && allowed.length < totalChecks) ? allowed : undefined,
-              auto_start: startNow,
-              source: isDesktopMode ? "desktop" : "web",
-            }),
-          });
-          toast(startNow ? "Download queued" : "Added paused", "ok");
+          if (bulkMode) {
+            await api("/api/downloads/batch", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                urls: bulkUrls,
+                save_dir: save_dir || undefined,
+                allowed_interfaces: (allowed.length && allowed.length < totalChecks) ? allowed : undefined,
+                auto_start: startNow,
+                source: isDesktopMode ? "desktop" : "web",
+              }),
+            });
+            toast(`Queued ${bulkUrls.length} URL(s)`, "ok");
+          } else {
+            await api("/api/downloads", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                url,
+                filename: filename || undefined,
+                save_dir: save_dir || undefined,
+                mirrors,
+                extract,
+                extract_media,
+                allowed_interfaces: (allowed.length && allowed.length < totalChecks) ? allowed : undefined,
+                auto_start: startNow,
+                source: isDesktopMode ? "desktop" : "web",
+              }),
+            });
+            toast(startNow ? "Download queued" : "Added paused", "ok");
+          }
         }
         closeAddModal();
         await refreshOnce();
@@ -1901,6 +2120,79 @@
     document.getElementById("closeSettingsModal").onclick = closeSettingsModal;
     document.getElementById("cancelSettingsBtn").onclick = closeSettingsModal;
     document.getElementById("updatePill").onclick = openSettingsModal;
+    document.getElementById("openHistoryBtn").onclick = openHistoryModal;
+    document.getElementById("historyChip").onclick = openHistoryModal;
+    document.getElementById("closeHistoryModal").onclick = closeHistoryModal;
+    document.getElementById("closeHistoryDoneBtn").onclick = closeHistoryModal;
+    document.getElementById("clearHistoryBtn").onclick = async () => {
+      try {
+        await api("/api/history", { method: "DELETE" });
+        await openHistoryModal();
+        toast("History cleared");
+      } catch (err) { toast(err.message, "err"); }
+    };
+    document.getElementById("openBenchBtn").onclick = openBenchModal;
+    document.getElementById("closeBenchModal").onclick = closeBenchModal;
+    document.getElementById("cancelBenchBtn").onclick = closeBenchModal;
+    document.getElementById("runBenchBtn").onclick = async () => {
+      const btn = document.getElementById("runBenchBtn");
+      const msg = document.getElementById("benchMsg");
+      const box = document.getElementById("benchResults");
+      btn.disabled = true;
+      msg.style.color = "#6E6962";
+      msg.textContent = "Testing each adapter solo, then combined...";
+      box.innerHTML = "";
+      try {
+        const res = await api("/api/benchmark", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: document.getElementById("benchUrlInput").value.trim() || undefined }),
+        });
+        const maxBps = Math.max(res.combined_bps || 0, ...(res.adapters || []).map(a => a.bps || 0), 1);
+        for (const a of (res.adapters || [])) {
+          const pct = Math.max(2, Math.round(((a.bps || 0) / maxBps) * 100));
+          const el = document.createElement("div");
+          el.className = "bench-row";
+          el.innerHTML = `<div class="bench-head"><span>${escHtml(a.name)}</span><strong class="mono">${a.error ? escHtml(a.error) : `${fmtSpeed(a.bps)} (${fmtMbps(a.bps)})`}</strong></div><div class="bench-track"><div class="bench-fill" style="width:${a.error ? 0 : pct}%"></div></div>`;
+          box.appendChild(el);
+        }
+        const cpct = Math.max(2, Math.round(((res.combined_bps || 0) / maxBps) * 100));
+        const comb = document.createElement("div");
+        comb.className = "bench-row";
+        comb.innerHTML = `<div class="bench-head"><strong>Combined (${Number(res.speedup_ratio || 0).toFixed(2)}x)</strong><strong class="mono">${fmtSpeed(res.combined_bps)} (${fmtMbps(res.combined_bps)})</strong></div><div class="bench-track"><div class="bench-fill combined" style="width:${cpct}%"></div></div>`;
+        box.appendChild(comb);
+        msg.style.color = res.speedup_ratio >= 1.15 ? "#059669" : "#6E6962";
+        msg.textContent = res.note || "Done.";
+      } catch (err) {
+        msg.style.color = "#B91C1C";
+        msg.textContent = err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+    document.getElementById("bulkToggleBtn").onclick = () => setBulkMode(!bulkMode);
+    document.getElementById("bulkUrlArea").addEventListener("input", updateBulkCount);
+    const bulkDrop = document.getElementById("bulkDropZone");
+    const bulkFile = document.getElementById("bulkFileInput");
+    bulkDrop.onclick = () => bulkFile.click();
+    bulkFile.onchange = async () => {
+      const f = bulkFile.files && bulkFile.files[0];
+      if (!f) return;
+      document.getElementById("bulkUrlArea").value = await f.text();
+      updateBulkCount();
+    };
+    bulkDrop.ondragover = (e) => { e.preventDefault(); bulkDrop.classList.add("dragover"); };
+    bulkDrop.ondragleave = () => bulkDrop.classList.remove("dragover");
+    bulkDrop.ondrop = async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      bulkDrop.classList.remove("dragover");
+      const f = e.dataTransfer?.files && e.dataTransfer.files[0];
+      if (f) {
+        document.getElementById("bulkUrlArea").value = await f.text();
+        updateBulkCount();
+      }
+    };
 
     document.getElementById("saveTokenBtn").onclick = () => {
       const val = document.getElementById("tokenInput").value.trim();
@@ -2070,13 +2362,17 @@
       if (e.key === "Escape") {
         closeAddModal();
         closeSettingsModal();
+        closeBenchModal();
+        closeHistoryModal();
       }
     });
-    for (const id of ["addModal", "settingsModal"]) {
+    for (const id of ["addModal", "settingsModal", "benchmarkModal", "historyModal"]) {
       document.getElementById(id).addEventListener("click", (e) => {
         if (e.target.id === id) {
           closeAddModal();
           closeSettingsModal();
+          closeBenchModal();
+          closeHistoryModal();
         }
       });
     }
@@ -2097,9 +2393,18 @@
     document.addEventListener("dragleave", (e) => {
       if (e.relatedTarget === null) document.body.classList.remove("drop-active");
     });
-    document.addEventListener("drop", (e) => {
+    document.addEventListener("drop", async (e) => {
       e.preventDefault();
       document.body.classList.remove("drop-active");
+      const file = e.dataTransfer?.files && e.dataTransfer.files[0];
+      if (file && (/\.txt$/i.test(file.name) || (file.type && file.type.startsWith("text/plain")))) {
+        const content = await file.text();
+        openAddModal();
+        setBulkMode(true);
+        document.getElementById("bulkUrlArea").value = content;
+        updateBulkCount();
+        return;
+      }
       const text = (e.dataTransfer?.getData("text/uri-list") || e.dataTransfer?.getData("text/plain") || "").trim();
       if (/^(https?:\/\/|magnet:\?)/i.test(text)) {
         openAddModal({ initialUrl: text.split(/\r?\n/)[0].trim() });
@@ -2107,8 +2412,10 @@
     });
 
     refreshOnce();
+    refreshHistorySummary();
     connectSSE();
     setInterval(refreshOnce, 3000);
+    setInterval(refreshHistorySummary, 15000);
   </script>
 </body>
 </html>

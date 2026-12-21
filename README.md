@@ -36,13 +36,13 @@ flowchart LR
 
 | Area | Capabilities |
 | :--- | :--- |
-| **Multi-Interface Bonding** | Simultaneous IPv4 + optional `--ipv6` bonding across Wi-Fi, Ethernet, and USB RNDIS/tethering adapters, plus multi-mirror bonding (`--mirror`) |
-| **Resilience & Disk Speed** | NTFS `FSCTL_SET_SPARSE` instant pre-allocation, crash-safe atomic `.part.meta.json` resume, offline watchdog, and presigned-URL expiry refresh (`403`/`410`) |
-| **HTTP Transports** | `aiohttp` (HTTP/1.1), `httpx` + `h2` (HTTP/2), and `curl_cffi` (browser TLS impersonation) |
-| **Desktop App & Tray** | Native Windows **Warm Editorial** WebView2 UI (`SpeedForgeGUI.exe` / `--tray`, Tkinter fallback) with Save-As confirmation, scaled live throughput graph, ETA, per-adapter icons, folder memory, clipboard link watcher, and startup toggle (`--autostart`) |
-| **Browser Extension & Web UI** | Official [Microsoft Edge Add-on](https://microsoftedge.microsoft.com/addons/detail/kleflgkjpejdnlpfolgieaendghjpncf), Chromium MV3, and **Firefox** (`extension/targets/firefox/manifest.json`) + optional **Media Stream Sniffer**, **Batch Link Grabber**, per-job adapter selection, and localhost SSE dashboard at `http://127.0.0.1:9742` |
-| **Streams, Media & Torrents** | Multi-interface HLS (`.m3u8`) and DASH (`.mpd`) downloader (with one-click `ffmpeg` helper for muxing), `yt-dlp` extraction (`--extract-media`), and optional BitTorrent / `magnet:?` (`libtorrent`) |
-| **Scheduling & Automation** | **Night-Mode Scheduler**, Zip-Slip-safe archive extraction (`--extract`), Windows notifications (`--notify`), `--power-action sleep\|shutdown`, SHA-256 verification (`--sha256`), and in-app / CLI GitHub release auto-updater (`--check-update`) |
+| **Multi-Interface Bonding** | Simultaneous IPv4 + optional `--ipv6` bonding across Wi-Fi, Ethernet, and USB RNDIS/tethering adapters, speed-weighted initial workers with remembered adapter stats, metered byte caps (`--iface-cap`), and multi-mirror bonding (`--mirror`) |
+| **Resilience & Disk Speed** | NTFS `FSCTL_SET_SPARSE` instant pre-allocation, crash-safe atomic `.part.meta.json` resume, RTT/TTFT-adaptive stall rescue, mid-download backend failover (`aiohttp` → `curl_cffi` / `h2`), offline watchdog, and presigned-URL expiry refresh (`403`/`410`) |
+| **HTTP Transports & Routing** | `aiohttp` (HTTP/1.1), `httpx` + `h2` (HTTP/2 with per-interface DNS pinning), and `curl_cffi` (browser TLS impersonation), plus opt-in DNS-over-HTTPS fallback (`--doh`) and `--proxy` support |
+| **Desktop App & Tray** | Native Windows **Warm Editorial** WebView2 UI (`SpeedForgeGUI.exe` / `--tray`, Tkinter fallback) with Save-As confirmation, scaled live throughput graph, ETA, per-adapter icons, Bonding Benchmark modal, History & "Time Saved" analytics, bulk URL / `.txt` drag-and-drop, folder memory, clipboard link watcher, and start-with-Windows toggle in Settings |
+| **Browser Extension & Web UI** | Official [Microsoft Edge Add-on](https://microsoftedge.microsoft.com/addons/detail/kleflgkjpejdnlpfolgieaendghjpncf), Chromium MV3, and **Firefox** (`extension/targets/firefox/manifest.json`) with live toolbar speed badge (`alarms`), optional **Media Stream Sniffer**, **Batch Link Grabber**, per-job adapter selection, and localhost SSE dashboard at `http://127.0.0.1:9742` |
+| **Streams, Media & Torrents** | Multi-interface HLS (`.m3u8`) and DASH (`.mpd`) downloader with pre-download disk-space check, cross-adapter AES-128 key retry, subtitle track (`.vtt`) downloads, and `ffmpeg` muxing; `yt-dlp` extraction (`--extract-media`); optional BitTorrent / `magnet:?` (`libtorrent`) with `.fastresume` persistence |
+| **Benchmarking & Automation** | Built-in Bonding Benchmark (`--benchmark` / UI button), **Night-Mode Scheduler**, Zip-Slip-safe archive extraction (`--extract`), Windows notifications (`--notify`), `--power-action sleep\|shutdown`, SHA-256 verification (`--sha256`), and in-app / CLI GitHub release auto-updater (`--check-update`) |
 
 ---
 
@@ -133,6 +133,17 @@ python dual_dl.py --server
 # Tune per-interface workers and use Chrome TLS impersonation (curl_cffi)
 python dual_dl.py https://example.com/large.iso --iface-workers "Ethernet 2=8" "Wi-Fi=4" --backend curl_cffi
 
+# Cap metered mobile data usage (stop using 5G after 2 GB, let Wi-Fi finish)
+python dual_dl.py https://example.com/large.iso --iface-cap "Ethernet 2=2GB" "Wi-Fi=500MB"
+
+# Benchmark each adapter solo vs combined bonding throughput
+python dual_dl.py --benchmark
+python dual_dl.py --benchmark --benchmark-url https://fsn1-speed.hetzner.com/100MB.bin
+
+# Enable opt-in DNS-over-HTTPS fallback (1.1.1.1) or route via HTTP/SOCKS5 proxy
+python dual_dl.py https://example.com/file.bin --doh
+python dual_dl.py https://example.com/file.bin --proxy socks5://127.0.0.1:1080
+
 # Bond across multiple mirror URLs simultaneously
 python dual_dl.py https://mirror1.example.com/file.zip --mirror https://mirror2.example.com/file.zip
 
@@ -164,22 +175,28 @@ SpeedForge is structured into four cleanly separated layers so the core download
 
 ```text
 speedforge_core/      Headless download engine (zero rich / tkinter / pystray imports)
-  ├── interfaces.py   Adapter discovery, Win32 iphlpapi DNS & socket pinning (IP_UNICAST_IF)
-  ├── resolver.py     Per-interface UDP DNS resolver + CDN IP rotation
-  ├── backends.py     aiohttp, httpx (HTTP/2), and curl_cffi transport sessions
-  ├── probe.py        Preflight Range/ETag checks & multi-mirror verification
-  ├── scheduler.py    Adaptive chunk sizing, BDP worker scaling, tail-splitting
-  ├── storage.py      NTFS FSCTL_SET_SPARSE pre-allocation, RangeTracker, atomic checkpoints
-  ├── engine.py       Work-stealing coordinator, hot-plug loop, presigned URL refresh
-  ├── streams.py      Parallel HLS (.m3u8) / DASH (.mpd) segment downloader + AES-128
-  ├── extractors.py   yt-dlp media resolver
-  ├── torrents.py     Optional libtorrent session wrapper
-  ├── batch.py        Batch queue parser & multi-job runner
-  ├── post_actions.py Zip-Slip-safe extraction, notifications, sleep/shutdown
-  ├── settings.py     Persistent settings & folder validation
+  ├── interfaces.py    Adapter discovery, Win32 iphlpapi DNS & socket pinning (IP_UNICAST_IF)
+  ├── adapter_stats.py Remembered per-adapter speed/TTFB stats, speed-weighted workers, byte caps
+  ├── resolver.py      Per-interface UDP DNS resolver, opt-in DoH fallback & CDN IP rotation
+  ├── backends.py      aiohttp, httpx (HTTP/2 + DNS pinning), and curl_cffi transport sessions
+  ├── probe.py         Preflight Range/ETag checks & multi-mirror verification
+  ├── scheduler.py     Adaptive chunk sizing, BDP worker scaling, ETA tail-splitting & cap reservations
+  ├── storage.py       NTFS FSCTL_SET_SPARSE pre-allocation, RangeTracker, atomic checkpoints
+  ├── engine.py        Work-stealing coordinator & presigned URL refresh
+  ├── workers.py       Per-chunk worker loop, TTFT-adaptive stall rescue & backend failover
+  ├── single_stream.py Non-Range fallback downloader with EMA speed smoothing
+  ├── hotplug.py       Mid-download network adapter hot-plug discovery
+  ├── streams.py       Parallel HLS (.m3u8) / DASH (.mpd) downloader, AES-128 key retry & subtitles
+  ├── benchmark.py     Solo vs combined adapter bonding benchmark runner
+  ├── history.py       Persistent completed-job history & "Time Saved" analytics
+  ├── extractors.py    yt-dlp media resolver
+  ├── torrents.py      Optional libtorrent session wrapper with .fastresume support
+  ├── batch.py         Batch queue parser & multi-job runner
+  ├── post_actions.py  Zip-Slip-safe extraction, notifications, sleep/shutdown
+  ├── settings.py      Persistent settings & folder validation
   ├── time_schedule.py Night-mode download window scheduler
-  ├── progress.py     Headless ProgressReporter / ProgressBar interfaces
-  └── updater.py      GitHub Releases version check & SHA-256 verification
+  ├── progress.py      Headless ProgressReporter / ProgressBar interfaces
+  └── updater.py       GitHub Releases version check & SHA-256 verification
 
 speedforge_bridge/    Local HTTP/SSE daemon & browser integration (no tkinter / rich)
   ├── server.py       Authenticated 127.0.0.1:9742 REST + SSE server

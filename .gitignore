@@ -32,3 +32,6 @@ queue.json
 *.iso
 *.zip
 !packaging/extension.zip
+
+# Local-only Working Notes & Docs (never push to GitHub)
+local_docs/

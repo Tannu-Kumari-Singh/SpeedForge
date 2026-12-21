@@ -10,15 +10,18 @@ SpeedForge (including the **Windows Desktop App**, **CLI**, **Extension Companio
 - **Direct transfers on your own interfaces:** Downloads, streams, and torrents initiated through the Desktop App, CLI, or Companion connect directly between your local network adapters (such as Wi-Fi and USB tethering) and the destination URLs, mirrors, or peers you choose.
 - **Localhost bridge (`http://127.0.0.1`):** When the Browser Extension intercepts a download or sends a URL from the popup/context menu, it transmits only the download URL, filename, `Referer`, `User-Agent`, and applicable site cookies exclusively over loopback (`http://127.0.0.1`, default port `9742`) to your local SpeedForge daemon, authenticated by a locally generated random bearer token.
 - **Native Messaging (`com.dualdl.host`):** Extension Native Messaging communicates strictly with the `SpeedForge` or `SpeedForgeCompanion` executable installed on your own computer to auto-start the local daemon and synchronize the local auth token.
-- **User-triggered update checks & Companion download only:**
+- **User-triggered update checks, opt-in routing & Companion download only:**
   - When you explicitly check for updates (`--check-update`, Check for Updates in the app, or `/api/updates`), SpeedForge queries `https://api.github.com/repos/nycure/SpeedForge/releases/latest` (sending only standard GitHub API `Accept` and `User-Agent: SpeedForge/<version>` headers).
+  - If you opt in to `--doh`, failed adapter UDP DNS lookups fall back to DNS-over-HTTPS queries sent to `https://1.1.1.1/dns-query`. This is disabled by default.
+  - If you opt in to `--proxy`, SpeedForge routes your download traffic through the proxy URL you configure instead of binding sockets directly.
   - On initial extension setup (`setup.html`), clicking **"Download SpeedForge Companion (.exe)"** triggers a standard browser download of `SpeedForgeCompanion-Setup-win64.exe` from GitHub Releases. No background downloads or silent executions ever occur.
-- **Local storage (`~/.dual_dl/` & browser storage):** Queue state, settings (download folder, adapter preferences, excluded domains/extensions), local bearer tokens (`server_token.json`), and Native Messaging configuration stay strictly on your device and are never synced to external servers.
+- **Local storage (`~/.dual_dl/` & browser storage):** Queue state, settings (download folder, adapter preferences, excluded domains/extensions), local bearer tokens (`server_token.json`), per-adapter speed/TTFB history (`adapter_stats.json`), completed download history (`history.json` for local Time Saved analytics), and Native Messaging configuration stay strictly on your device and are never synced to external servers.
+- **Live speed badge (`alarms`):** The extension uses the local-only `alarms` permission to keep the toolbar icon's live download speed badge updated across browser service-worker sleep by polling your local `http://127.0.0.1` daemon.
 - **Optional Media Sniffer (`webRequest`) & Batch Link Grabber (`scripting`):** If explicitly enabled by the user, these optional browser permissions inspect only active-tab media stream URLs (`.m3u8`/`.mpd`/`.mp4`) or page links (`<a href>`) locally inside your browser so you can queue them to your own `http://127.0.0.1` SpeedForge daemon. No page content is ever sent to any third party.
 
 ## Data Retention & Deletion
-- SpeedForge retains no user data on external servers. All queues, download URLs, settings, and `server_token.json` remain strictly on your device in `~/.dual_dl/` and inside browser extension storage.
-- Deleting `~/.dual_dl/` removes local queues, URLs, settings, and `server_token.json`.
+- SpeedForge retains no user data on external servers. All queues, download URLs, settings, `adapter_stats.json`, `history.json`, and `server_token.json` remain strictly on your device in `~/.dual_dl/` and inside browser extension storage.
+- Deleting `~/.dual_dl/` removes local queues, URLs, settings, `adapter_stats.json`, `history.json`, and `server_token.json`.
 - Uninstalling SpeedForge removes its `com.dualdl.host` Native Messaging registration.
 - Uninstalling or clearing site/extension data for the browser extension removes its local browser storage.
 

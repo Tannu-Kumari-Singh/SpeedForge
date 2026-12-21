@@ -20,8 +20,15 @@ import uuid
 from aiohttp import web
 
 from speedforge_core.batch import BatchEntry, parse_batch_file, run_batch_downloads
+from speedforge_core.benchmark import DEFAULT_BENCHMARK_URL, run_bonding_benchmark
 from speedforge_core.engine import download_file
 from speedforge_core.extractors import resolve_media_url
+from speedforge_core.history import (
+    clear_history,
+    load_history,
+    record_history_entry,
+    summarize_history,
+)
 from speedforge_core.interfaces import detect_interfaces
 from speedforge_core.models import APP_VERSION, DownloadError, InterfaceInfo
 from speedforge_core.post_actions import (
@@ -122,6 +129,7 @@ class DownloadJob:
     source: str = "api"
     allowed_interfaces: list[str] = field(default_factory=list)
     ignore_schedule: bool = False
+    elapsed_sec: float = 0.0
     stop_event: asyncio.Event | None = field(default=None, repr=False)
     task: asyncio.Task | None = field(default=None, repr=False)
     cancel_requested: bool = field(default=False, repr=False)
@@ -156,6 +164,7 @@ class DownloadJob:
             "stream_quality": self.stream_quality,
             "allowed_interfaces": list(self.allowed_interfaces),
             "ignore_schedule": bool(self.ignore_schedule),
+            "elapsed_sec": round(self.elapsed_sec, 2),
         }
 
     @classmethod
@@ -185,6 +194,7 @@ class DownloadJob:
             source=str(raw.get("source") or "api"),
             allowed_interfaces=[str(x) for x in (raw.get("allowed_interfaces") or []) if str(x).strip()],
             ignore_schedule=bool(raw.get("ignore_schedule") or False),
+            elapsed_sec=max(0.0, float(raw.get("elapsed_sec") or 0.0)),
         )
 
 
@@ -492,6 +502,9 @@ class DownloadQueueServer:
         app.router.add_post("/api/show-window", self._handle_show_window)
         app.router.add_post("/api/tools/install-native-host", self._handle_install_native_host)
         app.router.add_post("/api/tools/install-ffmpeg", self._handle_install_ffmpeg)
+        app.router.add_get("/api/history", self._handle_get_history)
+        app.router.add_delete("/api/history", self._handle_clear_history)
+        app.router.add_post("/api/benchmark", self._handle_benchmark)
         return app
 
     async def _handle_dashboard(self, request: web.Request) -> web.Response:
@@ -550,6 +563,44 @@ class DownloadQueueServer:
                     "launched": auto_launch,
                 }
             )
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=502)
+
+    async def _handle_get_history(self, request: web.Request) -> web.Response:
+        entries = load_history(self.state_dir)
+        return web.json_response(
+            {
+                "entries": entries,
+                "summary": summarize_history(entries),
+            }
+        )
+
+    async def _handle_clear_history(self, request: web.Request) -> web.Response:
+        clear_history(self.state_dir)
+        return web.json_response({"ok": True})
+
+    async def _handle_benchmark(self, request: web.Request) -> web.Response:
+        body: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            parsed_body = await request.json()
+            if isinstance(parsed_body, dict):
+                body = parsed_body
+        url = str(body.get("url") or DEFAULT_BENCHMARK_URL).strip()
+        parsed = urlparse(url)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return web.json_response({"error": "Benchmark URL must be http:// or https://"}, status=400)
+        duration_sec = float(body.get("duration_sec", 4.0) or 4.0)
+        candidates = self._get_candidates()
+        if not candidates:
+            return web.json_response({"error": "No active network interfaces available"}, status=503)
+        try:
+            result = await run_bonding_benchmark(
+                candidates,
+                url=url,
+                duration_sec=duration_sec,
+                backend=self.backend,
+            )
+            return web.json_response(result)
         except Exception as exc:
             return web.json_response({"error": str(exc)}, status=502)
 
@@ -724,13 +775,29 @@ class DownloadQueueServer:
         base_opts["auto_start"] = bool(body.get("auto_start", True))
         base_opts["skip_prompt"] = True
 
+        pending_jobs: list[DownloadJob] = []
         for raw_u in body["urls"][:200]:
             item = dict(base_opts)
-            item["url"] = str(raw_u).strip()
+            if isinstance(raw_u, dict):
+                item["url"] = str(raw_u.get("url") or "").strip()
+                if raw_u.get("filename"):
+                    item["filename"] = str(raw_u["filename"]).strip()
+            else:
+                text = str(raw_u).strip()
+                if "|" in text:
+                    u_part, fn_part = text.split("|", 1)
+                    item["url"] = u_part.strip()
+                    if fn_part.strip():
+                        item["filename"] = fn_part.strip()
+                else:
+                    item["url"] = text
             try:
                 job, _ = self._build_job_from_dict(item)
             except DownloadError as exc:
                 return web.json_response({"error": str(exc)}, status=400)
+            pending_jobs.append(job)
+
+        for job in pending_jobs:
             self.jobs[job.id] = job
             created.append(job)
 
@@ -1181,6 +1248,8 @@ class DownloadQueueServer:
         self._broadcast_snapshot()
 
     async def _execute_job(self, job: DownloadJob) -> None:
+        job_t0 = time.monotonic()
+
         def on_progress(info: dict) -> None:
             job.total_size = info.get("total_size", job.total_size)
             job.completed_bytes = int(info.get("completed_bytes") or 0)
@@ -1279,8 +1348,19 @@ class DownloadQueueServer:
                 sz = final_path.stat().st_size
                 job.total_size = sz
                 job.completed_bytes = sz
+            total_elapsed = max(job.elapsed_sec + max(time.monotonic() - job_t0, 0.0), 0.001)
+            job.elapsed_sec = total_elapsed
+            record_history_entry(
+                filename=job.filename,
+                url=job.url,
+                total_bytes=int(job.completed_bytes or job.total_size or 0),
+                elapsed_sec=total_elapsed,
+                interfaces=job.interfaces,
+                state_dir=self.state_dir,
+            )
             run_post_actions(final_path, extract=job.extract, notify=self.notify)
         except KeyboardInterrupt:
+            job.elapsed_sec += max(time.monotonic() - job_t0, 0.0)
             job.speed_bps = 0.0
             if job.cancel_requested:
                 job.status = "cancelled"
@@ -1291,6 +1371,7 @@ class DownloadQueueServer:
             else:
                 job.status = "paused"
         except Exception as exc:
+            job.elapsed_sec += max(time.monotonic() - job_t0, 0.0)
             job.speed_bps = 0.0
             job.status = "cancelled" if job.cancel_requested else "failed"
             job.error = str(exc)

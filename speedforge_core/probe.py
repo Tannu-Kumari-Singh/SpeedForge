@@ -144,6 +144,9 @@ async def _probe_once_with_ua(
     user_agent: str,
     backend_name: str,
     resolver: aiohttp.abc.AbstractResolver | None = None,
+    proxy: str | None = None,
+    per_iface_dns: bool = False,
+    use_doh: bool = False,
 ) -> ProbeResult:
     base_headers = dict(headers)
     base_headers["User-Agent"] = user_agent
@@ -159,6 +162,9 @@ async def _probe_once_with_ua(
         headers=base_headers,
         resolver=resolver,
         connect_timeout=timeout_sec,
+        proxy=proxy,
+        per_iface_dns=per_iface_dns,
+        use_doh=use_doh,
     )
 
     try:
@@ -285,6 +291,9 @@ async def probe_url_on_interface(
     timeout_sec: float = 12.0,
     resolver: aiohttp.abc.AbstractResolver | None = None,
     backend: str = "auto",
+    proxy: str | None = None,
+    per_iface_dns: bool = False,
+    use_doh: bool = False,
 ) -> ProbeResult:
     """Probe file metadata over a specific interface with resilient method, UA, and backend fallbacks."""
     explicit_ua = next(
@@ -305,6 +314,13 @@ async def probe_url_on_interface(
         u_list = (ua_candidates[0],) if b_name == "curl_cffi" else ua_candidates
         for u_idx, ua in enumerate(u_list):
             try:
+                probe_extra_kw: dict[str, object] = {}
+                if proxy:
+                    probe_extra_kw["proxy"] = proxy
+                if per_iface_dns:
+                    probe_extra_kw["per_iface_dns"] = per_iface_dns
+                if use_doh:
+                    probe_extra_kw["use_doh"] = use_doh
                 return await _probe_once_with_ua(
                     url,
                     iface,
@@ -314,6 +330,7 @@ async def probe_url_on_interface(
                     ua,
                     b_name,
                     resolver=resolver if b_name == "aiohttp" else None,
+                    **probe_extra_kw,
                 )
             except BackendResponseError as exc:
                 last_exc = exc
@@ -386,6 +403,9 @@ async def preflight_probe_all(
     timeout_sec: float = 12.0,
     resolvers: dict[str, aiohttp.abc.AbstractResolver] | None = None,
     backend: str = "auto",
+    proxy: str | None = None,
+    per_iface_dns: bool = False,
+    use_doh: bool = False,
 ) -> tuple[ProbeResult, list[tuple[InterfaceInfo, ProbeResult]], list[tuple[InterfaceInfo, str]]]:
     """Probe the target URL across all candidate interfaces in parallel."""
     tasks = [
@@ -398,6 +418,9 @@ async def preflight_probe_all(
                 timeout_sec,
                 resolver=resolvers.get(iface.ip) if resolvers else None,
                 backend=backend,
+                proxy=proxy,
+                per_iface_dns=per_iface_dns,
+                use_doh=use_doh,
             )
         )
         for iface in candidates
@@ -431,6 +454,9 @@ async def preflight_probe_mirrors(
     resolvers: dict[str, aiohttp.abc.AbstractResolver] | None = None,
     backend: str = "auto",
     strict_mirrors: bool = False,
+    proxy: str | None = None,
+    per_iface_dns: bool = False,
+    use_doh: bool = False,
 ) -> tuple[
     ProbeResult,
     dict[str, list[tuple[InterfaceInfo, ProbeResult]]],
@@ -446,6 +472,9 @@ async def preflight_probe_mirrors(
         timeout_sec=timeout_sec,
         resolvers=resolvers,
         backend=backend,
+        proxy=proxy,
+        per_iface_dns=per_iface_dns,
+        use_doh=use_doh,
     )
     per_iface_mirrors: dict[str, list[tuple[InterfaceInfo, ProbeResult]]] = {
         iface.ip: [(iface, res)] for iface, res in primary_compat
@@ -471,6 +500,9 @@ async def preflight_probe_mirrors(
                         timeout_sec,
                         resolver=resolvers.get(iface.ip) if resolvers else None,
                         backend=backend,
+                        proxy=proxy,
+                        per_iface_dns=per_iface_dns,
+                        use_doh=use_doh,
                     )
                 )
             )

@@ -95,6 +95,10 @@ async def run_batch_downloads(
                         backend=download_kwargs.get("backend", "auto"),
                         per_iface_dns=download_kwargs.get("per_iface_dns", True),
                         reporter=rep,
+                        external_stop_event=download_kwargs.get("external_stop_event"),
+                        progress_callback=download_kwargs.get("progress_callback"),
+                        proxy=download_kwargs.get("proxy"),
+                        use_doh=download_kwargs.get("use_doh", False),
                     )
                 else:
                     res_path = await download_file(

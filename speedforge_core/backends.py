@@ -4,12 +4,15 @@ import asyncio
 from collections.abc import AsyncIterator, Mapping
 import contextlib
 import importlib.util
+import socket
+from urllib.parse import urljoin, urlparse, urlunparse
 
 import aiohttp
 import aiohttp.abc
 
 from .interfaces import make_connector
 from .models import DEFAULT_USER_AGENT, DownloadError, InterfaceInfo
+from .resolver import resolve_host_for_interface
 
 
 class BackendResponseError(Exception):
@@ -30,6 +33,43 @@ class BackendTimeoutError(TimeoutError):
 
 class BackendNetworkError(OSError):
     """Raised on transient socket/transport failures."""
+
+
+def _filter_cookie_jar(cookies_obj: object, url: str) -> dict[str, str]:
+    """Filter an http.cookiejar-backed cookie store strictly by domain, path, scheme, and expiry."""
+    jar = getattr(cookies_obj, "jar", None)
+    if jar is None:
+        return {}
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return {}
+    req_path = parsed.path or "/"
+    is_https = parsed.scheme.lower() == "https"
+    matched: dict[str, str] = {}
+    for cookie in jar:
+        try:
+            if cookie.is_expired():
+                continue
+            if getattr(cookie, "secure", False) and not is_https:
+                continue
+            c_domain = (getattr(cookie, "domain", "") or "").lower()
+            if c_domain:
+                bare = c_domain.lstrip(".")
+                if getattr(cookie, "domain_specified", False) or c_domain.startswith("."):
+                    if host != bare and not host.endswith("." + bare):
+                        continue
+                elif host != bare:
+                    continue
+            c_path = getattr(cookie, "path", "/") or "/"
+            if c_path != "/":
+                c_prefix = c_path.rstrip("/")
+                if req_path != c_prefix and not req_path.startswith(c_prefix + "/"):
+                    continue
+            matched[cookie.name] = "" if cookie.value is None else str(cookie.value)
+        except Exception:
+            continue
+    return matched
 
 
 def is_backend_available(name: str) -> bool:
@@ -124,10 +164,29 @@ class AiohttpBackendSession(BackendSession):
         headers: dict[str, str],
         resolver: aiohttp.abc.AbstractResolver | None = None,
         connect_timeout: float = 15.0,
+        proxy: str | None = None,
     ) -> None:
-        connector = make_connector(
-            iface, limit=limit, ssl_setting=ssl_setting, resolver=resolver
-        )
+        self._proxy: str | None = None
+        if proxy:
+            low = proxy.strip().lower()
+            if low.startswith(("socks5://", "socks5h://", "socks4://", "socks4a://")):
+                if importlib.util.find_spec("aiohttp_socks") is None:
+                    raise DownloadError(
+                        "SOCKS proxy with aiohttp requires 'aiohttp-socks' (run: pip install aiohttp-socks) "
+                        "or use --backend h2 / curl_cffi."
+                    )
+                from aiohttp_socks import ProxyConnector
+
+                connector = ProxyConnector.from_url(proxy, limit=limit, ssl=ssl_setting)
+            else:
+                self._proxy = proxy.strip()
+                connector = make_connector(
+                    iface, limit=limit, ssl_setting=ssl_setting, resolver=resolver
+                )
+        else:
+            connector = make_connector(
+                iface, limit=limit, ssl_setting=ssl_setting, resolver=resolver
+            )
         timeout = aiohttp.ClientTimeout(
             total=None, connect=30, sock_connect=connect_timeout, sock_read=timeout_sec
         )
@@ -147,9 +206,10 @@ class AiohttpBackendSession(BackendSession):
         allow_redirects: bool = True,
     ) -> AsyncIterator[UnifiedResponse]:
         try:
-            async with self._session.request(
-                method, url, headers=headers, allow_redirects=allow_redirects
-            ) as resp:
+            req_kw = {"headers": headers, "allow_redirects": allow_redirects}
+            if self._proxy:
+                req_kw["proxy"] = self._proxy
+            async with self._session.request(method, url, **req_kw) as resp:
                 hdrs = {k: v for k, v in resp.headers.items()}
                 yield UnifiedResponse(
                     status=resp.status,
@@ -197,27 +257,83 @@ class HttpxH2BackendSession(BackendSession):
         timeout_sec: float,
         headers: dict[str, str],
         connect_timeout: float = 15.0,
+        proxy: str | None = None,
+        per_iface_dns: bool = False,
+        use_doh: bool = False,
     ) -> None:
         if not is_backend_available("h2"):
             raise DownloadError("HTTP/2 backend requires 'httpx' and 'h2'. Run: pip install h2")
         import httpx
 
-        transport = httpx.AsyncHTTPTransport(
-            http2=True,
-            verify=ssl_setting,
-            trust_env=False,
-            local_address=iface.ip,
-            limits=httpx.Limits(max_connections=limit, max_keepalive_connections=limit),
-        )
-        self._client = httpx.AsyncClient(
-            transport=transport,
-            headers=headers,
-            verify=ssl_setting,
-            http2=True,
-            trust_env=False,
-            follow_redirects=True,
-            timeout=httpx.Timeout(None, connect=connect_timeout, read=timeout_sec),
-        )
+        self._iface = iface
+        self._proxy = proxy.strip() if proxy else None
+        self._per_iface_dns = bool(per_iface_dns and not self._proxy)
+        self._use_doh = bool(use_doh)
+        self._dns_cache: dict[str, str] = {}
+
+        if self._proxy:
+            self._client = httpx.AsyncClient(
+                proxy=self._proxy,
+                headers=headers,
+                verify=ssl_setting,
+                http2=True,
+                trust_env=False,
+                follow_redirects=True,
+                timeout=httpx.Timeout(None, connect=connect_timeout, read=timeout_sec),
+            )
+        else:
+            transport = httpx.AsyncHTTPTransport(
+                http2=True,
+                verify=ssl_setting,
+                trust_env=False,
+                local_address=iface.ip,
+                limits=httpx.Limits(max_connections=limit, max_keepalive_connections=limit),
+            )
+            self._client = httpx.AsyncClient(
+                transport=transport,
+                headers=headers,
+                verify=ssl_setting,
+                http2=True,
+                trust_env=False,
+                follow_redirects=True,
+                timeout=httpx.Timeout(None, connect=connect_timeout, read=timeout_sec),
+            )
+
+    async def _prepare_dns_pinned(
+        self, url: str, headers: dict[str, str] | None
+    ) -> tuple[str, dict[str, str] | None, dict[str, object] | None]:
+        if not self._per_iface_dns or not self._iface.dns_servers:
+            return url, headers, None
+        parsed = urlparse(url)
+        host = parsed.hostname
+        if not host:
+            return url, headers, None
+        # Skip literal IPs
+        try:
+            import ipaddress
+
+            ipaddress.ip_address(host.split("%")[0])
+            return url, headers, None
+        except ValueError:
+            pass
+        pinned_ip = self._dns_cache.get(host)
+        if not pinned_ip:
+            fam = socket.AF_INET6 if self._iface.family == socket.AF_INET6 else socket.AF_INET
+            ips = await resolve_host_for_interface(
+                host, self._iface, family=fam, use_doh=self._use_doh
+            )
+            if not ips:
+                return url, headers, None
+            pinned_ip = ips[0]
+            self._dns_cache[host] = pinned_ip
+        host_fmt = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+        netloc = f"{host_fmt}:{parsed.port}" if parsed.port else host_fmt
+        pinned_url = urlunparse(parsed._replace(netloc=netloc))
+        merged_headers = dict(headers or {})
+        if not any(k.lower() == "host" for k in merged_headers):
+            merged_headers["Host"] = f"{host}:{parsed.port}" if parsed.port else host
+        ext = {"sni_hostname": host} if parsed.scheme.lower() == "https" else None
+        return pinned_url, merged_headers, ext
 
     @contextlib.asynccontextmanager
     async def request(
@@ -229,42 +345,76 @@ class HttpxH2BackendSession(BackendSession):
     ) -> AsyncIterator[UnifiedResponse]:
         import httpx
 
+        cur_method = method.upper()
+        cur_url = url
+        cur_headers = dict(headers) if headers else None
+        max_redirects = 10 if allow_redirects else 0
+        hops = 0
+
         try:
-            async with self._client.stream(
-                method,
-                url,
-                headers=headers,
-                follow_redirects=allow_redirects,
-            ) as resp:
-                hdrs = {k: v for k, v in resp.headers.items()}
+            while True:
+                req_url, req_headers, ext = await self._prepare_dns_pinned(cur_url, cur_headers)
+                is_pinned = (req_url != cur_url) or (ext is not None)
+                stream_kw: dict[str, object] = {
+                    "headers": req_headers,
+                    "follow_redirects": allow_redirects if not is_pinned else False,
+                }
+                if ext is not None:
+                    stream_kw["extensions"] = ext
 
-                async def _iter(sz: int) -> AsyncIterator[bytes]:
-                    try:
-                        async for chunk in resp.aiter_bytes(sz):
-                            yield chunk
-                    except httpx.TimeoutException as exc:
-                        raise BackendTimeoutError(str(exc)) from exc
-                    except httpx.RemoteProtocolError as exc:
-                        raise BackendDisconnectedError(str(exc)) from exc
-                    except (httpx.TransportError, OSError) as exc:
-                        raise BackendNetworkError(str(exc)) from exc
+                async with self._client.stream(cur_method, req_url, **stream_kw) as resp:
+                    if (
+                        is_pinned
+                        and allow_redirects
+                        and resp.status_code in (301, 302, 303, 307, 308)
+                        and hops < max_redirects
+                    ):
+                        loc = resp.headers.get("location")
+                        if loc:
+                            next_url = urljoin(cur_url, loc)
+                            hops += 1
+                            cur_url = next_url
+                            if cur_headers:
+                                cur_headers = {
+                                    k: v for k, v in cur_headers.items() if k.lower() != "host"
+                                }
+                            if resp.status_code == 303 or (
+                                resp.status_code in (301, 302) and cur_method not in ("GET", "HEAD")
+                            ):
+                                cur_method = "GET"
+                            continue
 
-                async def _read() -> bytes:
-                    return await resp.aread()
+                    hdrs = {k: v for k, v in resp.headers.items()}
+                    final_url = cur_url if is_pinned else str(resp.url)
 
-                def _close() -> None:
-                    # Exiting stream context closes underlying stream
-                    pass
+                    async def _iter(sz: int) -> AsyncIterator[bytes]:
+                        try:
+                            async for chunk in resp.aiter_bytes(sz):
+                                yield chunk
+                        except httpx.TimeoutException as exc:
+                            raise BackendTimeoutError(str(exc)) from exc
+                        except httpx.RemoteProtocolError as exc:
+                            raise BackendDisconnectedError(str(exc)) from exc
+                        except (httpx.TransportError, OSError) as exc:
+                            raise BackendNetworkError(str(exc)) from exc
 
-                yield UnifiedResponse(
-                    status=resp.status_code,
-                    reason=resp.reason_phrase or "",
-                    headers=hdrs,
-                    url=str(resp.url),
-                    iter_fn=_iter,
-                    read_fn=_read,
-                    close_fn=_close,
-                )
+                    async def _read() -> bytes:
+                        return await resp.aread()
+
+                    def _close() -> None:
+                        # Exiting stream context closes underlying stream
+                        pass
+
+                    yield UnifiedResponse(
+                        status=resp.status_code,
+                        reason=resp.reason_phrase or "",
+                        headers=hdrs,
+                        url=final_url,
+                        iter_fn=_iter,
+                        read_fn=_read,
+                        close_fn=_close,
+                    )
+                    return
         except httpx.TimeoutException as exc:
             raise BackendTimeoutError(str(exc)) from exc
         except httpx.RemoteProtocolError as exc:
@@ -278,7 +428,7 @@ class HttpxH2BackendSession(BackendSession):
 
     def filter_cookies(self, url: str) -> dict[str, str]:
         try:
-            return {k: v for k, v in self._client.cookies.items()}
+            return _filter_cookie_jar(self._client.cookies, url)
         except Exception:
             return {}
 
@@ -298,6 +448,7 @@ class CurlCffiBackendSession(BackendSession):
         headers: dict[str, str],
         impersonate: str = "chrome",
         connect_timeout: float = 15.0,
+        proxy: str | None = None,
     ) -> None:
         if not is_backend_available("curl_cffi"):
             raise DownloadError(
@@ -309,18 +460,23 @@ class CurlCffiBackendSession(BackendSession):
         # Let impersonate manage default browser User-Agent unless user provided non-default UA
         if clean_headers.get("User-Agent") == DEFAULT_USER_AGENT:
             clean_headers.pop("User-Agent", None)
-        dns_list = [d for d in iface.dns_servers] if iface.dns_servers else None
-        self._session = AsyncSession(
-            impersonate=impersonate,
-            interface=iface.ip,
-            dns=dns_list,
-            verify=ssl_setting,
-            trust_env=False,
-            max_clients=max(limit, 4),
-            allow_redirects=True,
-            timeout=(connect_timeout, timeout_sec),
-            headers=clean_headers,
-        )
+        dns_list = [d for d in iface.dns_servers] if iface.dns_servers and not proxy else None
+        sess_kw: dict[str, object] = {
+            "impersonate": impersonate,
+            "verify": ssl_setting,
+            "trust_env": False,
+            "max_clients": max(limit, 4),
+            "allow_redirects": True,
+            "timeout": (connect_timeout, timeout_sec),
+            "headers": clean_headers,
+        }
+        if proxy:
+            p = proxy.strip()
+            sess_kw["proxies"] = {"http": p, "https": p}
+        else:
+            sess_kw["interface"] = iface.ip
+            sess_kw["dns"] = dns_list
+        self._session = AsyncSession(**sess_kw)
 
     @contextlib.asynccontextmanager
     async def request(
@@ -382,7 +538,7 @@ class CurlCffiBackendSession(BackendSession):
 
     def filter_cookies(self, url: str) -> dict[str, str]:
         try:
-            return dict(self._session.cookies.items())
+            return _filter_cookie_jar(self._session.cookies, url)
         except Exception:
             return {}
 
@@ -400,6 +556,9 @@ def create_backend_session(
     headers: dict[str, str],
     resolver: aiohttp.abc.AbstractResolver | None = None,
     connect_timeout: float = 15.0,
+    proxy: str | None = None,
+    per_iface_dns: bool = False,
+    use_doh: bool = False,
 ) -> BackendSession:
     key = backend_name.lower()
     if key in ("auto", "aiohttp"):
@@ -411,6 +570,7 @@ def create_backend_session(
             headers=headers,
             resolver=resolver,
             connect_timeout=connect_timeout,
+            proxy=proxy,
         )
     if key == "h2":
         return HttpxH2BackendSession(
@@ -420,6 +580,9 @@ def create_backend_session(
             timeout_sec=timeout_sec,
             headers=headers,
             connect_timeout=connect_timeout,
+            proxy=proxy,
+            per_iface_dns=per_iface_dns,
+            use_doh=use_doh,
         )
     if key == "curl_cffi":
         return CurlCffiBackendSession(
@@ -429,5 +592,6 @@ def create_backend_session(
             timeout_sec=timeout_sec,
             headers=headers,
             connect_timeout=connect_timeout,
+            proxy=proxy,
         )
     raise DownloadError(f"Unknown backend {backend_name!r}; expected auto, aiohttp, h2, or curl_cffi")

@@ -33,6 +33,7 @@ class ChunkTask:
     last_split_time: float = 0.0
     attempt_task: asyncio.Task | None = None
     iface_idx: int = -1
+    cap_reserved: int = 0
 
 
 class BDPScaler:
@@ -132,6 +133,11 @@ class InterfaceRuntime:
     permanently_blocked: bool = False
     monitor_running: bool = False
     ema_bps: float = 0.0
+    ttfb_ewma_sec: float = 0.0
+    byte_cap: int | None = None
+    reserved_cap_bytes: int = 0
+    fallback_backends_tried: set[str] = field(default_factory=set)
+    retired_sessions: list[BackendSession] = field(default_factory=list)
     _last_bytes: int = 0
     _last_rate_time: float = field(default_factory=time.monotonic)
     _mirror_rr: int = 0
@@ -141,9 +147,50 @@ class InterfaceRuntime:
     def target_workers(self) -> int:
         return self.scaler.target_workers
 
+    @property
+    def cap_reached(self) -> bool:
+        return self.byte_cap is not None and self.bytes_downloaded >= self.byte_cap
+
+    @property
+    def remaining_cap_bytes(self) -> int | None:
+        if self.byte_cap is None:
+            return None
+        return max(0, self.byte_cap - self.bytes_downloaded - self.reserved_cap_bytes)
+
+    def reserve_cap_bytes(self, requested: int) -> int:
+        if self.byte_cap is None:
+            return requested
+        avail = max(0, self.byte_cap - self.bytes_downloaded - self.reserved_cap_bytes)
+        grant = min(max(0, requested), avail)
+        self.reserved_cap_bytes += grant
+        return grant
+
+    def release_cap_bytes(self, amount: int) -> None:
+        if amount > 0:
+            self.reserved_cap_bytes = max(0, self.reserved_cap_bytes - amount)
+
+    def record_ttfb(self, ttfb_sec: float) -> None:
+        if ttfb_sec <= 0.0 or ttfb_sec > 60.0:
+            return
+        self.ttfb_ewma_sec = (
+            ttfb_sec if self.ttfb_ewma_sec <= 0.0 else (0.7 * self.ttfb_ewma_sec + 0.3 * ttfb_sec)
+        )
+
+    def adaptive_stall_timeout(self, default_timeout_sec: float) -> float:
+        if self.ttfb_ewma_sec <= 0.0:
+            return default_timeout_sec
+        return max(4.0, min(default_timeout_sec, self.ttfb_ewma_sec * 8.0))
+
+    def adaptive_trickle_window(self, default_window_sec: float = 12.0) -> float:
+        if self.ttfb_ewma_sec <= 0.0:
+            return default_window_sec
+        return max(6.0, min(default_window_sec, self.ttfb_ewma_sec * 10.0))
+
     def is_available(self, now: float | None = None) -> bool:
         t = now if now is not None else time.monotonic()
-        return not self.permanently_blocked and t >= self.quarantined_until
+        if self.permanently_blocked or self.cap_reached or t < self.quarantined_until:
+            return False
+        return True
 
     def pick_mirror(self) -> MirrorTarget | None:
         now = time.monotonic()
@@ -152,10 +199,26 @@ class InterfaceRuntime:
             return self.mirrors[0] if self.mirrors else None
         if len(avail) == 1:
             return avail[0]
-        # Prefer mirrors with zero errors / highest measured throughput, rotating on ties
-        idx = self._mirror_rr % len(avail)
+        # 1. Prefer mirrors with the fewest consecutive errors
+        min_errors = min(m.consecutive_errors for m in avail)
+        best_health = [m for m in avail if m.consecutive_errors == min_errors]
+        if len(best_health) == 1:
+            return best_health[0]
+        # 2. Explore unmeasured mirrors round-robin so every mirror gets a throughput baseline
+        unmeasured = [m for m in best_health if m.ema_bps <= 0.0]
+        if unmeasured:
+            idx = self._mirror_rr % len(unmeasured)
+            self._mirror_rr += 1
+            return unmeasured[idx]
+        # 3. Prefer highest measured throughput; periodically rotate ties / near-ties (within 10%)
+        top_bps = max(m.ema_bps for m in best_health)
+        top_tier = [m for m in best_health if m.ema_bps >= top_bps * 0.90]
+        other_healthy = [m for m in best_health if m not in top_tier]
         self._mirror_rr += 1
-        return avail[idx]
+        # Every 6th request, probe a slower healthy mirror so recovering links can reclaim share
+        if other_healthy and (self._mirror_rr % 6 == 0):
+            return other_healthy[((self._mirror_rr // 6) - 1) % len(other_healthy)]
+        return top_tier[self._mirror_rr % len(top_tier)]
 
     def update_rate(self, now: float) -> None:
         dt = now - self._last_rate_time
@@ -177,6 +240,7 @@ class DownloadCoordinator:
         chunks: list[ChunkTask],
         allow_tail_split: bool,
         max_net_retries: int,
+        adaptive_chunk_bytes: bool = False,
     ) -> None:
         self.total_size = total_size
         self.tracker = tracker
@@ -184,7 +248,9 @@ class DownloadCoordinator:
         self.in_flight: dict[int, ChunkTask] = {}
         self.allow_tail_split = allow_tail_split
         self.max_net_retries = max_net_retries
+        self.adaptive_chunk_bytes = adaptive_chunk_bytes
         self._next_chunk_id = (max((c.chunk_id for c in chunks), default=0)) + 1
+        self._iface_bps: dict[int, float] = {}
         self.cond = asyncio.Condition()
         self.done_event = asyncio.Event()
         self.stop_event = asyncio.Event()
@@ -209,19 +275,36 @@ class DownloadCoordinator:
     def is_finished(self) -> bool:
         return self.done_event.is_set() or self.stop_event.is_set() or self.fatal_error is not None
 
-    def _find_splittable_chunk(self, requester_iface_idx: int, now: float) -> ChunkTask | None:
+    def _find_splittable_chunk(
+        self,
+        requester_iface_idx: int,
+        now: float,
+        iface_bps_map: dict[int, float] | None = None,
+    ) -> ChunkTask | None:
+        bps_map = iface_bps_map if iface_bps_map is not None else self._iface_bps
+        req_bps = bps_map.get(requester_iface_idx, 0.0)
         best: ChunkTask | None = None
-        best_remaining = 0
+        best_score = -1.0
         for chunk in self.in_flight.values():
             remaining = chunk.end_excl - chunk.reserved_end
             if remaining < MIN_TAIL_SPLIT_BYTES:
                 continue
             if now - chunk.last_split_time < 1.0:
                 continue
-            diff_iface_bonus = 1 if chunk.iface_idx != requester_iface_idx else 0
-            score_val = remaining + (diff_iface_bonus * 1024 * 1024 * 1024)
-            if score_val > best_remaining:
-                best_remaining = score_val
+            owner_bps = bps_map.get(chunk.iface_idx, 0.0)
+            if owner_bps > 10_000 and req_bps > 10_000:
+                est_owner_sec = remaining / owner_bps
+                # Avoid interrupting a fast chunk that will already finish in <0.25s
+                if chunk.iface_idx != requester_iface_idx and est_owner_sec < 0.25:
+                    continue
+                # Estimate time saved when requester steals half of the remaining bytes
+                est_split_sec = max((remaining / 2) / owner_bps, (remaining / 2) / req_bps)
+                score_val = max(0.0, est_owner_sec - est_split_sec) * 1_000_000.0 + est_owner_sec
+            else:
+                diff_iface_bonus = 1 if chunk.iface_idx != requester_iface_idx else 0
+                score_val = float(remaining + (diff_iface_bonus * 1024 * 1024 * 1024))
+            if score_val > best_score:
+                best_score = score_val
                 best = chunk
         return best
 
@@ -231,6 +314,7 @@ class DownloadCoordinator:
         slot_id: int = 0,
     ) -> ChunkTask | None:
         async with self.cond:
+            self._iface_bps[iface.idx] = iface.ema_bps
             while not self.is_finished():
                 if slot_id >= iface.target_workers:
                     return None
@@ -243,15 +327,45 @@ class DownloadCoordinator:
                     continue
 
                 if self.pending:
+                    if iface.byte_cap is not None and (iface.remaining_cap_bytes or 0) <= 0:
+                        try:
+                            await asyncio.wait_for(self.cond.wait(), timeout=0.5)
+                        except asyncio.TimeoutError:
+                            pass
+                        continue
                     chunk = self.pending.popleft()
+                    if self.adaptive_chunk_bytes and iface.ema_bps > 0.0:
+                        target_bytes = choose_adapter_chunk_bytes(
+                            iface.ema_bps, chunk.end_excl - chunk.written_end
+                        )
+                        if iface.byte_cap is not None:
+                            target_bytes = min(target_bytes, iface.remaining_cap_bytes or 0)
+                        while (
+                            self.pending
+                            and (chunk.end_excl - chunk.written_end) < target_bytes
+                            and self.pending[0].start == chunk.end_excl
+                            and self.pending[0].retries == chunk.retries
+                            and self.pending[0].net_retries == chunk.net_retries
+                            and (self.pending[0].end_excl - chunk.written_end) <= target_bytes
+                        ):
+                            nxt = self.pending.popleft()
+                            chunk.end_excl = nxt.end_excl
                     chunk.iface_idx = iface.idx
                     chunk.last_progress_time = time.monotonic()
+                    if iface.byte_cap is not None:
+                        chunk.cap_reserved = iface.reserve_cap_bytes(chunk.end_excl - chunk.written_end)
                     self.in_flight[chunk.chunk_id] = chunk
                     return chunk
 
                 if self.allow_tail_split and self.in_flight:
+                    if iface.byte_cap is not None and (iface.remaining_cap_bytes or 0) <= 0:
+                        try:
+                            await asyncio.wait_for(self.cond.wait(), timeout=0.5)
+                        except asyncio.TimeoutError:
+                            pass
+                        continue
                     now = time.monotonic()
-                    victim = self._find_splittable_chunk(iface.idx, now)
+                    victim = self._find_splittable_chunk(iface.idx, now, self._iface_bps)
                     if victim is not None:
                         remaining = victim.end_excl - victim.reserved_end
                         half = (remaining // 2) & ~0xFFFF
@@ -273,6 +387,10 @@ class DownloadCoordinator:
                                 last_progress_time=now,
                                 iface_idx=iface.idx,
                             )
+                            if iface.byte_cap is not None:
+                                new_chunk.cap_reserved = iface.reserve_cap_bytes(
+                                    new_chunk.end_excl - new_chunk.written_end
+                                )
                             self._next_chunk_id += 1
                             self.in_flight[new_chunk.chunk_id] = new_chunk
                             return new_chunk
@@ -347,6 +465,22 @@ class DownloadCoordinator:
                 )
 
             self.cond.notify_all()
+
+
+def choose_adapter_chunk_bytes(
+    ema_bps: float,
+    fallback_bytes: int,
+    *,
+    min_bytes: int = 256 * 1024,
+    max_bytes: int = 16 * 1024 * 1024,
+    target_seconds: float = 1.5,
+) -> int:
+    """Scale chunk size dynamically to ~1.5s of transfer on the adapter's measured rate."""
+    if ema_bps <= 0.0:
+        return fallback_bytes
+    raw = max(min_bytes, int(ema_bps * target_seconds))
+    aligned = (raw // 65536) * 65536
+    return max(min_bytes, min(aligned, max_bytes))
 
 
 def choose_chunk_bytes(total_size: int, total_workers: int, chunk_mb: int) -> int:

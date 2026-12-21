@@ -15,6 +15,8 @@ const DEFAULT_SETTINGS = {
 };
 
 const tabMediaCache = new Map();
+const tabsWithBadgeOverride = new Set();
+let lastGlobalSpeedText = "";
 let webRequestHooked = false;
 
 async function getSettings() {
@@ -178,10 +180,25 @@ async function resolveReadySettings(allowAutoLaunch = true) {
 
 function updateBadge(tabId, items) {
   if (!chrome.action?.setBadgeText || tabId < 0) return;
-  const text = items.length ? String(Math.min(items.length, 99)) : "";
-  chrome.action.setBadgeText({ tabId, text });
-  if (text && chrome.action.setBadgeBackgroundColor) {
-    chrome.action.setBadgeBackgroundColor({ tabId, color: "#0F0E0D" });
+  if (items.length) {
+    const text = String(Math.min(items.length, 99));
+    tabsWithBadgeOverride.add(tabId);
+    chrome.action.setBadgeText({ tabId, text });
+    if (chrome.action.setBadgeBackgroundColor) {
+      chrome.action.setBadgeBackgroundColor({ tabId, color: "#0F0E0D" });
+    }
+    return;
+  }
+  // Never write an empty per-tab override that hides the active global speed badge
+  if (!tabsWithBadgeOverride.has(tabId)) return;
+  if (lastGlobalSpeedText) {
+    chrome.action.setBadgeText({ tabId, text: lastGlobalSpeedText });
+    if (chrome.action.setBadgeBackgroundColor) {
+      chrome.action.setBadgeBackgroundColor({ tabId, color: "#059669" });
+    }
+  } else {
+    tabsWithBadgeOverride.delete(tabId);
+    chrome.action.setBadgeText({ tabId, text: "" });
   }
 }
 
@@ -233,6 +250,7 @@ chrome.permissions?.onAdded?.addListener((perms) => {
 
 chrome.tabs?.onRemoved?.addListener((tabId) => {
   tabMediaCache.delete(tabId);
+  tabsWithBadgeOverride.delete(tabId);
   if (chrome.storage?.session) {
     chrome.storage.session.remove(`media_${tabId}`).catch(() => {});
   }
@@ -357,6 +375,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       settings
     });
     notifyUser("Queued in SpeedForge", res.job?.filename || targetUrl);
+    scheduleSpeedBadgePoll(800);
   } catch (err) {
     notifyUser("SpeedForge Error", String(err));
   }
@@ -394,9 +413,102 @@ chrome.downloads.onCreated.addListener(async (item) => {
       settings: ready
     });
     notifyUser("Sent to SpeedForge", res.job?.filename || leafName || targetUrl);
+    scheduleSpeedBadgePoll(800);
   } catch (err) {
     notifyUser("SpeedForge Hand-off Failed", String(err));
   }
 });
 
+let speedPollTimer = null;
+
+function formatCompactBadgeSpeed(bps) {
+  if (!bps || bps <= 0) return "";
+  const mbs = bps / 1_000_000;
+  if (mbs >= 100) return `${Math.round(mbs)}M`;
+  if (mbs >= 1) return `${mbs >= 10 ? Math.round(mbs) : mbs.toFixed(1)}M`;
+  const kbs = bps / 1_000;
+  if (kbs >= 1) return `${Math.round(kbs)}K`;
+  return "<1K";
+}
+
+function setGlobalSpeedBadge(totalBps, activeCount) {
+  if (!chrome.action?.setBadgeText) return;
+  const nextText =
+    activeCount > 0 && totalBps > 0
+      ? formatCompactBadgeSpeed(totalBps).slice(0, 4)
+      : "";
+  lastGlobalSpeedText = nextText;
+  chrome.action.setBadgeText({ text: nextText });
+  if (nextText && chrome.action.setBadgeBackgroundColor) {
+    chrome.action.setBadgeBackgroundColor({ color: "#059669" });
+  }
+  // Keep tabs that previously showed/cleared a media badge synced with the global speed state
+  for (const tid of Array.from(tabsWithBadgeOverride)) {
+    const mediaItems = tabMediaCache.get(tid);
+    if (mediaItems && mediaItems.length > 0) continue;
+    if (nextText) {
+      chrome.action.setBadgeText({ tabId: tid, text: nextText });
+      if (chrome.action.setBadgeBackgroundColor) {
+        chrome.action.setBadgeBackgroundColor({ tabId: tid, color: "#059669" });
+      }
+    } else {
+      tabsWithBadgeOverride.delete(tid);
+      chrome.action.setBadgeText({ tabId: tid, text: "" });
+    }
+  }
+}
+
+async function pollSpeedBadgeOnce() {
+  try {
+    const settings = await getSettings();
+    if (!settings.token) {
+      setGlobalSpeedBadge(0, 0);
+      return false;
+    }
+    const resp = await fetch(`http://127.0.0.1:${settings.port}/api/downloads`, {
+      headers: { Authorization: `Bearer ${settings.token}` },
+      signal: AbortSignal.timeout(1500)
+    });
+    if (!resp.ok) {
+      setGlobalSpeedBadge(0, 0);
+      return false;
+    }
+    const data = await resp.json();
+    const active = (data.jobs || []).filter((j) => j.status === "downloading");
+    const totalBps = active.reduce((acc, j) => acc + (Number(j.speed_bps) || 0), 0);
+    setGlobalSpeedBadge(totalBps, active.length);
+    return active.length > 0;
+  } catch {
+    setGlobalSpeedBadge(0, 0);
+    return false;
+  }
+}
+
+function scheduleSpeedBadgePoll(delayMs = 2000) {
+  if (speedPollTimer) clearTimeout(speedPollTimer);
+  speedPollTimer = setTimeout(async () => {
+    speedPollTimer = null;
+    const isActive = await pollSpeedBadgeOnce();
+    if (isActive) {
+      scheduleSpeedBadgePoll(2000);
+    }
+  }, delayMs);
+}
+
+if (chrome.alarms?.create && chrome.alarms?.onAlarm) {
+  try {
+    chrome.alarms.create("sf_speed_badge", { periodInMinutes: 1 });
+    chrome.alarms.onAlarm.addListener((alarm) => {
+      if (alarm && alarm.name === "sf_speed_badge") {
+        pollSpeedBadgeOnce().then((active) => {
+          if (active) scheduleSpeedBadgePoll(2000);
+        });
+      }
+    });
+  } catch {}
+}
+
 initMediaSnifferIfPermitted();
+pollSpeedBadgeOnce().then((active) => {
+  if (active) scheduleSpeedBadgePoll(2000);
+});
