@@ -185,7 +185,7 @@ speedforge_bridge/    Local HTTP/SSE daemon & browser integration (no tkinter / 
   ├── native_host.py  Chrome/Edge/Firefox stdio Native Messaging host (com.dualdl.host)
   └── web_ui/         Single-page Web Dashboard (index.html)
 
-speedforge_desktop/   Native Windows GUI & tray (tkinter + pystray + Pillow)
+speedforge_desktop/   Native Windows GUI & tray (WebView2/pywebview + tkinter fallback + pystray + Pillow)
   ├── app.py          Main SpeedForge Desktop window & live sparkline
   ├── dialogs.py      Save-As destination confirmation & Settings dialogs
   └── tray.py         Windows System Tray icon & clipboard URL monitor

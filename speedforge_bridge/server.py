@@ -26,6 +26,7 @@ from speedforge_core.interfaces import detect_interfaces
 from speedforge_core.models import APP_VERSION, DownloadError, InterfaceInfo
 from speedforge_core.post_actions import (
     execute_power_action,
+    get_ffmpeg_install_command,
     is_ffmpeg_available,
     run_post_actions,
     set_windows_autostart,
@@ -234,6 +235,8 @@ class DownloadQueueServer:
         confirm_save_handler: Callable[[DownloadJob], None] | None = None,
         show_window_handler: Callable[[], None] | None = None,
         browse_handler: Callable[[str | None], str | None] | None = None,
+        clipboard_get_handler: Callable[[], bool] | None = None,
+        clipboard_set_handler: Callable[[bool], None] | None = None,
         schedule_window_override: str | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
@@ -269,6 +272,8 @@ class DownloadQueueServer:
         self.confirm_save_handler = confirm_save_handler
         self.show_window_handler = show_window_handler
         self.browse_handler = browse_handler
+        self.clipboard_get_handler = clipboard_get_handler
+        self.clipboard_set_handler = clipboard_set_handler
 
         self.jobs: dict[str, DownloadJob] = {}
         self._load_queue()
@@ -449,6 +454,15 @@ class DownloadQueueServer:
         resp.headers.update(cors_headers)
         return resp
 
+    def push_ui_event(self, event: str, **data: Any) -> None:
+        """Push a transient UI directive (e.g. open_add_modal, confirm_save) to connected SSE clients."""
+        if not self._sse_clients:
+            return
+        payload = json.dumps({"event": event, **data})
+        for q in list(self._sse_clients):
+            with contextlib.suppress(asyncio.QueueFull):
+                q.put_nowait(payload)
+
     def _build_app(self) -> web.Application:
         app = web.Application(middlewares=[self._cors_and_auth_middleware])
         app.router.add_get("/", self._handle_dashboard)
@@ -457,10 +471,15 @@ class DownloadQueueServer:
         app.router.add_get("/api/downloads", self._handle_list_downloads)
         app.router.add_post("/api/downloads", self._handle_add_download)
         app.router.add_post("/api/downloads/batch", self._handle_add_batch_downloads)
+        app.router.add_post("/api/downloads/pause-all", self._handle_pause_all)
+        app.router.add_post("/api/downloads/resume-all", self._handle_resume_all)
+        app.router.add_post("/api/downloads/clear-completed", self._handle_clear_completed)
         app.router.add_post("/api/downloads/{id}/confirm", self._handle_confirm)
+        app.router.add_post("/api/downloads/{id}/folder", self._handle_change_job_folder)
         app.router.add_post("/api/downloads/{id}/pause", self._handle_pause)
         app.router.add_post("/api/downloads/{id}/resume", self._handle_resume)
         app.router.add_post("/api/downloads/{id}/cancel", self._handle_cancel)
+        app.router.add_post("/api/downloads/{id}/open-file", self._handle_open_file)
         app.router.add_post("/api/downloads/{id}/open-folder", self._handle_open_folder)
         app.router.add_post("/api/downloads/{id}/sha256", self._handle_compute_sha256)
         app.router.add_delete("/api/downloads/{id}", self._handle_delete)
@@ -471,6 +490,8 @@ class DownloadQueueServer:
         app.router.add_post("/api/settings", self._handle_update_settings)
         app.router.add_post("/api/browse-folder", self._handle_browse_folder)
         app.router.add_post("/api/show-window", self._handle_show_window)
+        app.router.add_post("/api/tools/install-native-host", self._handle_install_native_host)
+        app.router.add_post("/api/tools/install-ffmpeg", self._handle_install_ffmpeg)
         return app
 
     async def _handle_dashboard(self, request: web.Request) -> web.Response:
@@ -541,6 +562,10 @@ class DownloadQueueServer:
                 "port": self.port,
                 "torrents_ready": is_libtorrent_available(),
                 "ffmpeg_ready": is_ffmpeg_available(),
+                "ffmpeg_command": get_ffmpeg_install_command(),
+                "has_folder_picker": self.browse_handler is not None,
+                "has_clipboard_watch": self.clipboard_set_handler is not None,
+                "desktop_mode": self.show_window_handler is not None,
                 "schedule_enabled": self.settings.schedule_enabled,
                 "schedule_window": self.settings.schedule_window,
                 "schedule_active": not self._is_schedule_blocking(),
@@ -778,6 +803,126 @@ class DownloadQueueServer:
             status = 404 if str(exc) == "Job not found" else 400
             return web.json_response({"error": str(exc)}, status=status)
 
+    async def _handle_open_file(self, request: web.Request) -> web.Response:
+        job = self.jobs.get(request.match_info["id"])
+        if not job:
+            return web.json_response({"error": "Job not found"}, status=404)
+        target = Path(job.output_path) if job.output_path else None
+        if target is None or not target.exists() or not target.is_file():
+            return web.json_response({"error": "File is not available on disk yet"}, status=400)
+        try:
+            if sys.platform == "win32":
+                os.startfile(str(target))  # type: ignore[attr-defined]
+            return web.json_response({"ok": True, "path": str(target)})
+        except OSError as exc:
+            return web.json_response({"error": str(exc)}, status=500)
+
+    async def _handle_change_job_folder(self, request: web.Request) -> web.Response:
+        job_id = request.match_info["id"]
+        job = self.jobs.get(job_id)
+        if not job:
+            return web.json_response({"error": "Job not found"}, status=404)
+        body: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            parsed = await request.json()
+            if isinstance(parsed, dict):
+                body = parsed
+        chosen = body.get("save_dir")
+        if not chosen and body.get("browse"):
+            if self.browse_handler is None:
+                return web.json_response(
+                    {"error": "Native folder picker is unavailable without desktop UI support"},
+                    status=501,
+                )
+            chosen = await asyncio.to_thread(
+                self.browse_handler, job.save_dir or str(self.download_dir)
+            )
+            if not chosen:
+                return web.json_response({"cancelled": True, "job": job.to_dict()})
+        if not chosen:
+            return web.json_response({"error": "Field 'save_dir' is required"}, status=400)
+        try:
+            updated = self.confirm_job_destination(
+                job_id,
+                save_dir=str(chosen),
+                filename=body.get("filename"),
+                start_now=bool(body.get("start_now", job.status not in ("completed", "paused"))),
+            )
+            return web.json_response({"ok": True, "job": updated.to_dict()})
+        except DownloadError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+    async def _handle_pause_all(self, request: web.Request) -> web.Response:
+        count = 0
+        for job in self.jobs.values():
+            if job.status in ("queued", "waiting_schedule", "downloading"):
+                job.pause_for_schedule = False
+                if job.stop_event is not None:
+                    job.stop_event.set()
+                if job.status in ("queued", "waiting_schedule"):
+                    job.status = "paused"
+                count += 1
+        self._save_queue()
+        self._broadcast_snapshot()
+        return web.json_response({"ok": True, "affected": count})
+
+    async def _handle_resume_all(self, request: web.Request) -> web.Response:
+        count = 0
+        for job in self.jobs.values():
+            if job.status in ("paused", "failed"):
+                job.status = "queued"
+                job.error = None
+                job.cancel_requested = False
+                job.pause_for_schedule = False
+                count += 1
+        self._save_queue()
+        self._broadcast_snapshot()
+        if count:
+            self._schedule_pending()
+        return web.json_response({"ok": True, "affected": count})
+
+    async def _handle_clear_completed(self, request: web.Request) -> web.Response:
+        remove_ids = [
+            jid for jid, job in self.jobs.items() if job.status in ("completed", "cancelled")
+        ]
+        for jid in remove_ids:
+            job = self.jobs.pop(jid, None)
+            if job is not None and job.status == "cancelled":
+                self._cleanup_job_sidecars(job)
+        self._save_queue()
+        self._broadcast_snapshot()
+        return web.json_response({"ok": True, "removed": len(remove_ids)})
+
+    async def _handle_install_native_host(self, request: web.Request) -> web.Response:
+        try:
+            from .native_host import install_native_host
+
+            await asyncio.to_thread(install_native_host)
+            return web.json_response(
+                {"ok": True, "message": "Native Messaging host registered for Edge, Chrome & Firefox."}
+            )
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=500)
+
+    async def _handle_install_ffmpeg(self, request: web.Request) -> web.Response:
+        cmd = get_ffmpeg_install_command()
+        launch = True
+        with contextlib.suppress(Exception):
+            body = await request.json()
+            if isinstance(body, dict) and "launch" in body:
+                launch = bool(body["launch"])
+        if launch and sys.platform == "win32":
+            try:
+                subprocess.Popen(["cmd", "/k", cmd])
+                return web.json_response(
+                    {"ok": True, "launched": True, "command": cmd, "message": f"Opened installer terminal: {cmd}"}
+                )
+            except OSError:
+                pass
+        return web.json_response(
+            {"ok": True, "launched": False, "command": cmd, "message": f"Run in terminal: {cmd}"}
+        )
+
     async def _handle_open_folder(self, request: web.Request) -> web.Response:
         job = self.jobs.get(request.match_info["id"])
         if not job:
@@ -806,7 +951,12 @@ class DownloadQueueServer:
         return web.json_response({"id": job.id, "filename": fp.name, "sha256": digest})
 
     async def _handle_get_settings(self, request: web.Request) -> web.Response:
-        return web.json_response({"settings": self.settings.to_dict()})
+        data = self.settings.to_dict()
+        if self.clipboard_get_handler is not None:
+            data["clipboard_watch"] = bool(self.clipboard_get_handler())
+        else:
+            data["clipboard_watch"] = False
+        return web.json_response({"settings": data})
 
     async def _handle_update_settings(self, request: web.Request) -> web.Response:
         try:
@@ -826,7 +976,13 @@ class DownloadQueueServer:
                 schedule_power_action=body.get("schedule_power_action"),
                 start_with_windows=body.get("start_with_windows"),
             )
-            return web.json_response({"settings": updated.to_dict()})
+            if "clipboard_watch" in body and self.clipboard_set_handler is not None:
+                self.clipboard_set_handler(bool(body["clipboard_watch"]))
+            data = updated.to_dict()
+            data["clipboard_watch"] = (
+                bool(self.clipboard_get_handler()) if self.clipboard_get_handler is not None else False
+            )
+            return web.json_response({"settings": data})
         except DownloadError as exc:
             return web.json_response({"error": str(exc)}, status=400)
 

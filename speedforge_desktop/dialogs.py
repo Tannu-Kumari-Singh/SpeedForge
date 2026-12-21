@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -57,15 +58,11 @@ def enable_windows_dpi_awareness() -> None:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)  # type: ignore[attr-defined]
 
 
-def apply_dark_titlebar(window) -> None:
-    """Apply Warm Editorial parchment Windows 10/11 frame styling via DWM API."""
-    if sys.platform != "win32":
+def apply_titlebar_theme_hwnd(hwnd: int) -> None:
+    """Apply Warm Editorial parchment Windows 10/11 frame styling to a native HWND."""
+    if sys.platform != "win32" or not hwnd:
         return
     with contextlib.suppress(Exception):
-        window.update_idletasks()
-        hwnd = ctypes.windll.user32.GetParent(window.winfo_id())  # type: ignore[attr-defined]
-        if not hwnd:
-            hwnd = window.winfo_id()
         dwm_set = ctypes.windll.dwmapi.DwmSetWindowAttribute  # type: ignore[attr-defined]
         dark_val = ctypes.c_int(0)
         with contextlib.suppress(Exception):
@@ -77,6 +74,51 @@ def apply_dark_titlebar(window) -> None:
             dwm_set(hwnd, 35, ctypes.byref(caption_val), ctypes.sizeof(caption_val))
         with contextlib.suppress(Exception):
             dwm_set(hwnd, 36, ctypes.byref(text_val), ctypes.sizeof(text_val))
+        # Trigger frame redraw so caption color updates immediately
+        with contextlib.suppress(Exception):
+            ctypes.windll.user32.SetWindowPos(  # type: ignore[attr-defined]
+                hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020
+            )
+
+
+def apply_titlebar_by_title(title: str, *, pid: int | None = None) -> bool:
+    """Find top-level native Windows window(s) for this process/title and apply parchment frame."""
+    if sys.platform != "win32":
+        return False
+    applied = False
+    with contextlib.suppress(Exception):
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        target_pid = pid if pid is not None else os.getpid()
+        buf = ctypes.create_unicode_buffer(256)
+        win_pid = ctypes.c_ulong(0)
+
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def _cb(hwnd, _lparam):
+            nonlocal applied
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
+            if win_pid.value != target_pid:
+                return True
+            length = user32.GetWindowTextW(hwnd, buf, 256)
+            if length > 0 and title.lower() in buf.value.lower():
+                apply_titlebar_theme_hwnd(int(hwnd))
+                applied = True
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    return applied
+
+
+def apply_dark_titlebar(window) -> None:
+    """Apply Warm Editorial parchment Windows 10/11 frame styling to a Tkinter window."""
+    if sys.platform != "win32":
+        return
+    with contextlib.suppress(Exception):
+        window.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(window.winfo_id())  # type: ignore[attr-defined]
+        if not hwnd:
+            hwnd = window.winfo_id()
+        apply_titlebar_theme_hwnd(int(hwnd))
 
 
 apply_light_titlebar = apply_dark_titlebar

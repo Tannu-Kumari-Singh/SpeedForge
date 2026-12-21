@@ -74,8 +74,23 @@ function fmtBytes(n) {
 function fmtSpeed(bps) {
   if (!bps || bps <= 0) return "0.0 MB/s";
   const mbps = (bps * 8) / 1_000_000;
-  const mbs = bps / (1024 * 1024);
-  return `${mbs.toFixed(1)} MB/s (${mbps.toFixed(0)} Mbps)`;
+  const mbs = bps / 1_000_000;
+  return `${mbs.toFixed(1)} MB/s (${mbps.toFixed(1)} Mbps)`;
+}
+
+function fmtEta(job) {
+  if (job.status !== "downloading") return "";
+  const total = Number(job.total_size) || 0;
+  const done = Number(job.completed_bytes) || 0;
+  const bps = Number(job.speed_bps) || 0;
+  if (total <= 0 || done >= total || bps <= 100) return "Calculating...";
+  const sec = Math.max(1, Math.ceil((total - done) / bps));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}h ${m}m left`;
+  if (m > 0) return `${m}m ${s}s left`;
+  return `${s}s left`;
 }
 
 async function getSettings() {
@@ -396,7 +411,11 @@ async function refresh() {
         const sizeSpan = document.createElement("span");
         sizeSpan.textContent = `${fmtBytes(job.completed_bytes)} / ${job.total_size ? fmtBytes(job.total_size) : "?"} (${safePct}%)`;
         const spdSpan = document.createElement("span");
-        spdSpan.textContent = job.status === "downloading" ? fmtSpeed(job.speed_bps) : "";
+        const eta = fmtEta(job);
+        spdSpan.textContent =
+          job.status === "downloading"
+            ? `${fmtSpeed(job.speed_bps)}${eta ? ` | ETA: ${eta}` : ""}`
+            : "";
         meta.appendChild(sizeSpan);
         meta.appendChild(spdSpan);
         card.appendChild(meta);

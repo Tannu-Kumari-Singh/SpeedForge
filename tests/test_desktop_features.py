@@ -619,3 +619,215 @@ def test_native_host_coexistence_and_companion_parser(tmp_path, monkeypatch):
     parsed = parser.parse_args(["--install-native-host", "--owner", "companion"])
     assert parsed.install_native_host is True
     assert parsed.owner == "companion"
+
+
+def test_desktop_parity_endpoints_and_ui_surface(tmp_path, monkeypatch):
+    import asyncio
+    from aiohttp import ClientSession
+    from speedforge_bridge.server import DownloadJob, DownloadQueueServer
+
+    state_dir = tmp_path / "state"
+    dl_dir = tmp_path / "dl"
+    alt_dir = tmp_path / "alt"
+    dl_dir.mkdir()
+    alt_dir.mkdir()
+    sample_file = dl_dir / "movie.mp4"
+    sample_file.write_bytes(b"demo")
+    clip_state = {"on": False}
+
+    async def _run():
+        srv = DownloadQueueServer(
+            port=0,
+            download_dir=dl_dir,
+            state_dir=state_dir,
+            browse_handler=lambda _init: str(alt_dir),
+            show_window_handler=lambda: None,
+            clipboard_get_handler=lambda: clip_state["on"],
+            clipboard_set_handler=lambda v: clip_state.__setitem__("on", v),
+        )
+        await srv.start()
+        try:
+            # Find bound port dynamically
+            port = next(iter(srv._runner.addresses))[1]
+            base = f"http://127.0.0.1:{port}"
+            headers = {"Authorization": f"Bearer {srv.token}"}
+
+            srv.jobs["j1"] = DownloadJob(
+                id="j1",
+                url="https://example.com/a.bin",
+                filename="a.bin",
+                output_path=str(dl_dir / "a.bin"),
+                save_dir=str(dl_dir),
+                status="queued",
+            )
+            srv.jobs["j2"] = DownloadJob(
+                id="j2",
+                url="https://example.com/movie.mp4",
+                filename="movie.mp4",
+                output_path=str(sample_file),
+                save_dir=str(dl_dir),
+                status="completed",
+            )
+
+            async with ClientSession() as session:
+                async with session.get(f"{base}/api/health") as r:
+                    health = await r.json()
+                    assert health["desktop_mode"] is True
+                    assert health["has_folder_picker"] is True
+                    assert health["has_clipboard_watch"] is True
+
+                async with session.post(
+                    f"{base}/api/settings",
+                    headers=headers,
+                    json={"clipboard_watch": True},
+                ) as r:
+                    assert r.status == 200
+                    data = await r.json()
+                    assert data["settings"]["clipboard_watch"] is True
+                    assert clip_state["on"] is True
+
+                async with session.post(f"{base}/api/downloads/pause-all", headers=headers) as r:
+                    data = await r.json()
+                    assert data["affected"] == 1
+                    assert srv.jobs["j1"].status == "paused"
+
+                async with session.post(
+                    f"{base}/api/downloads/j1/folder",
+                    headers=headers,
+                    json={"browse": True},
+                ) as r:
+                    assert r.status == 200
+                    assert Path(srv.jobs["j1"].save_dir).resolve() == alt_dir.resolve()
+
+                async with session.post(
+                    f"{base}/api/downloads/j2/open-file",
+                    headers=headers,
+                ) as r:
+                    # Do not actually launch media player in tests
+                    assert r.status in (200, 500)
+
+                async with session.post(
+                    f"{base}/api/tools/install-ffmpeg",
+                    headers=headers,
+                    json={"launch": False},
+                ) as r:
+                    assert r.status == 200
+                    data = await r.json()
+                    assert "winget install" in data["command"]
+
+                async with session.post(f"{base}/api/downloads/clear-completed", headers=headers) as r:
+                    data = await r.json()
+                    assert data["removed"] == 1
+                    assert "j2" not in srv.jobs
+        finally:
+            await srv.stop()
+
+    monkeypatch.setattr("os.startfile", lambda _p: None, raising=False)
+    asyncio.run(_run())
+
+    html = (ROOT / "speedforge_bridge" / "web_ui" / "index.html").read_text(encoding="utf-8")
+    for token in ("#addModal", "#settingsModal", "sparkAdapters", "data-filter", "pauseAllBtn", "resumeAllBtn", "clearDoneBtn"):
+        assert token.lstrip("#") in html
+    app_py = (ROOT / "speedforge_desktop" / "app.py").read_text(encoding="utf-8")
+    assert "Open Web Dashboard (Browser)" not in app_py
+    assert "Web UI ↗" not in app_py
+
+
+def test_cli_engine_updates_per_interface_live_speed_descriptions(tmp_path):
+    import asyncio
+    from aiohttp import web
+    from speedforge_core.engine import download_file
+    from speedforge_core.models import InterfaceInfo
+
+    payload = b"x" * (512 * 1024)
+    seen_descriptions: list[str] = []
+    seen_logs: list[str] = []
+
+    class RecordingBar:
+        def __init__(self):
+            self._next = 0
+            self.tasks = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def add_task(self, description, **kwargs):
+            self._next += 1
+            self.tasks[self._next] = description
+            seen_descriptions.append(description)
+            return self._next
+
+        def update(self, task_id, **kwargs):
+            if "description" in kwargs and kwargs["description"] is not None:
+                self.tasks[task_id] = kwargs["description"]
+                seen_descriptions.append(kwargs["description"])
+
+    class RecordingReporter:
+        def log(self, message, *, style=None):
+            seen_logs.append(message)
+
+        def create_progress(self, **kwargs):
+            return RecordingBar()
+
+    async def handler(request):
+        rng = request.headers.get("Range")
+        if rng and rng.startswith("bytes="):
+            start_s, end_s = rng[6:].split("-")
+            start = int(start_s)
+            end = int(end_s) if end_s else len(payload) - 1
+            chunk = payload[start : end + 1]
+            # Let the watchdog loop tick at least once so live speed descriptions emit
+            if len(chunk) > 1024:
+                resp = web.StreamResponse(
+                    status=206,
+                    headers={
+                        "Content-Range": f"bytes {start}-{end}/{len(payload)}",
+                        "Content-Length": str(len(chunk)),
+                        "Accept-Ranges": "bytes",
+                    },
+                )
+                await resp.prepare(request)
+                mid = len(chunk) // 2
+                await resp.write(chunk[:mid])
+                await asyncio.sleep(0.8)
+                await resp.write(chunk[mid:])
+                await resp.write_eof()
+                return resp
+            return web.Response(
+                status=206,
+                body=chunk,
+                headers={
+                    "Content-Range": f"bytes {start}-{end}/{len(payload)}",
+                    "Accept-Ranges": "bytes",
+                },
+            )
+        return web.Response(body=payload, headers={"Accept-Ranges": "bytes"})
+
+    async def _run():
+        app = web.Application()
+        app.router.add_get("/file.bin", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            out = tmp_path / "file.bin"
+            await download_file(
+                f"http://127.0.0.1:{port}/file.bin",
+                str(out),
+                [InterfaceInfo(name="Wi-Fi", ip="127.0.0.1")],
+                workers_per_iface=2,
+                chunk_mb=1,
+                reporter=RecordingReporter(),
+            )
+            assert out.read_bytes() == payload
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(_run())
+    assert any("MB/s" in d and "Mbps" in d and "Wi-Fi" in d for d in seen_descriptions)
+    assert any("avg " in m and "Mbps" in m and "Wi-Fi" in m for m in seen_logs)

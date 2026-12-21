@@ -788,7 +788,7 @@ async def watchdog_loop(
     resolvers_list = extra_resolvers if extra_resolvers is not None else []
 
     while not coordinator.is_finished():
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(0.5)
         if coordinator.is_finished():
             break
 
@@ -893,9 +893,34 @@ async def watchdog_loop(
                     async with coordinator.cond:
                         coordinator.cond.notify_all()
 
+        total_bps = sum(iface.ema_bps for iface in ifaces)
+        total_mbs = total_bps / (1024 * 1024)
+        total_mbps = (total_bps * 8) / 1_000_000
+        progress.update(
+            total_task,
+            description=(
+                f"[bold green]TOTAL COMBINED[/bold green] "
+                f"[white]{total_mbs:.1f} MB/s ({total_mbps:.0f} Mbps)[/white]"
+            ),
+        )
+        for iface in ifaces:
+            if_mbs = iface.ema_bps / (1024 * 1024)
+            if_mbps = (iface.ema_bps * 8) / 1_000_000
+            if iface.is_available(now):
+                desc = (
+                    f"[cyan]{iface.info.short_name} ({iface.info.ip}) "
+                    f"[w={iface.target_workers}][/cyan] "
+                    f"[bold]{if_mbs:.1f} MB/s ({if_mbps:.0f} Mbps)[/bold]"
+                )
+            else:
+                desc = (
+                    f"[yellow]{iface.info.short_name} ({iface.info.ip}) "
+                    f"[retrying][/yellow] {if_mbs:.1f} MB/s"
+                )
+            progress.update(iface.task_id, description=desc)
+
         if progress_callback is not None:
             completed_b = coordinator.tracker.completed_bytes()
-            total_bps = sum(iface.ema_bps for iface in ifaces)
             iface_map = {
                 iface.info.name: {
                     "ip": iface.info.ip,
@@ -1584,8 +1609,11 @@ async def download_file(
             for rt in ifaces_rt:
                 share = (rt.bytes_downloaded / session_bytes) * 100.0
                 mb = rt.bytes_downloaded / (1024 * 1024)
+                avg_if_mbs = mb / elapsed
+                avg_if_mbps = (rt.bytes_downloaded * 8 / 1_000_000) / elapsed
                 rep.log(
-                    f"  * {rt.info.name} ({rt.info.ip}): {mb:.2f} MB ({share:.1f}%)"
+                    f"  * {rt.info.name} ({rt.info.ip}): {mb:.2f} MB ({share:.1f}%) "
+                    f"— avg {avg_if_mbs:.1f} MB/s ({avg_if_mbps:.0f} Mbps)"
                 )
         return final_path
 

@@ -29,6 +29,7 @@ dependencies = [
     "cryptography>=42.0",
     "httpx[http2]>=0.27",
     "curl_cffi>=0.7",
+    "pywebview>=5.0",
     "pystray>=0.19",
     "Pillow>=10.0",
     "yt-dlp>=2024.10",

@@ -19,6 +19,11 @@ hiddenimports = [
     *collect_submodules("dual_dl_core"),
     "pystray._win32",
     "PIL._tkinter_finder",
+    "webview",
+    "webview.platforms.edgechromium",
+    "webview.platforms.winforms",
+    "pythonnet",
+    "clr_loader",
     "httpx",
     "h2",
     "yt_dlp",
@@ -27,7 +32,7 @@ hiddenimports = [
 ]
 
 spec_excludes = [] if importlib.util.find_spec("libtorrent") is not None else ["libtorrent"]
-bundle_pkgs = ["curl_cffi", "certifi", "cryptography"]
+bundle_pkgs = ["curl_cffi", "certifi", "cryptography", "webview", "pythonnet", "clr_loader"]
 if not spec_excludes:
     bundle_pkgs.append("libtorrent")
     hiddenimports.append("libtorrent")

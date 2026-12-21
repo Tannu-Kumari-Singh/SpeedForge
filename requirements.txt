@@ -8,7 +8,8 @@ cryptography>=42.0
 httpx[http2]>=0.27
 curl_cffi>=0.7
 
-# Windows System Tray GUI & Icon Generation
+# Windows Desktop UI (WebView2 shell), System Tray & Icon Generation
+pywebview>=5.0
 pystray>=0.19
 Pillow>=10.0
 

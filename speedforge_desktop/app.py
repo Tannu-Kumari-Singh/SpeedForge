@@ -40,6 +40,7 @@ from .dialogs import (
     SettingsDialog,
     _configure_dark_ttk_styles,
     apply_dark_titlebar,
+    apply_titlebar_by_title,
     bind_wraplength,
     browse_folder_dialog,
     enable_windows_dpi_awareness,
@@ -80,8 +81,43 @@ def format_job_inspector(job_dict: dict) -> tuple[str, str]:
         detail = f"Saved path: {job_dict.get('output_path') or job_dict.get('save_dir') or '-'}"
     return headline, detail
 
+def _read_clipboard_text_win32() -> str:
+    """Read Unicode text from Windows clipboard without requiring a Tkinter root."""
+    if sys.platform != "win32":
+        return ""
+    import ctypes
+
+    CF_UNICODETEXT = 13
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    opened = False
+    try:
+        if not user32.OpenClipboard(None):
+            return ""
+        opened = True
+        if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+            return ""
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return ""
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return ""
+        try:
+            return str(ctypes.wstring_at(ptr) or "")
+        finally:
+            kernel32.GlobalUnlock(handle)
+    except Exception:
+        return ""
+    finally:
+        if opened:
+            with contextlib.suppress(Exception):
+                user32.CloseClipboard()
+
+
 class SpeedForgeDesktopApp:
-    """Native Windows Desktop GUI + System Tray controller sharing DownloadQueueServer."""
+    """Native Windows Desktop GUI (WebView2 primary, Tkinter fallback) + System Tray."""
 
     def __init__(
         self,
@@ -109,6 +145,8 @@ class SpeedForgeDesktopApp:
         self._icon = None
         self._root = None
         self._tree = None
+        self._webview_win = None
+        self._quitting = False
         self._open_job_dialogs: dict[str, NewDownloadDialog] = {}
 
         self.server = DownloadQueueServer(
@@ -122,13 +160,29 @@ class SpeedForgeDesktopApp:
             backend=backend,
             notify=True,
             confirm_save_handler=self._on_daemon_confirm_save,
-            show_window_handler=lambda: self.enqueue_ui("show_window", None),
+            show_window_handler=self._request_show_window,
             browse_handler=self._on_daemon_browse_folder,
+            clipboard_get_handler=lambda: self.clipboard_watch,
+            clipboard_set_handler=self._set_clipboard_watch,
             schedule_window_override=schedule_window_override,
         )
 
+    def _set_clipboard_watch(self, enabled: bool) -> None:
+        self.clipboard_watch = bool(enabled)
+
     def dashboard_url(self) -> str:
         return f"http://{self.server.host}:{self.server.port}/#token={self.server.token}"
+
+    def desktop_url(self) -> str:
+        return f"http://{self.server.host}:{self.server.port}/?desktop=1#token={self.server.token}"
+
+    def _request_show_window(self) -> None:
+        if self._webview_win is not None:
+            with contextlib.suppress(Exception):
+                self._webview_win.show()
+                self._webview_win.restore()
+            return
+        self.enqueue_ui("show_window", None)
 
     def enqueue_ui(self, kind: str, payload: object) -> None:
         self._ui_queue.put_nowait((kind, payload))
@@ -141,9 +195,29 @@ class SpeedForgeDesktopApp:
                 coro.close()
 
     def _on_daemon_confirm_save(self, job: DownloadJob) -> None:
+        if self._webview_win is not None:
+            self._request_show_window()
+            self.server.push_ui_event("confirm_save", job_id=job.id)
+            return
         self.enqueue_ui("confirm_save", job.id)
 
     def _on_daemon_browse_folder(self, initial_dir: str | None) -> str | None:
+        if self._webview_win is not None:
+            try:
+                import webview
+
+                dlg_type = getattr(getattr(webview, "FileDialog", None), "FOLDER", None)
+                if dlg_type is None:
+                    dlg_type = webview.FOLDER_DIALOG  # type: ignore[attr-defined]
+                result = self._webview_win.create_file_dialog(
+                    dlg_type, directory=str(initial_dir or self.server.download_dir)
+                )
+                if result:
+                    chosen = result[0] if isinstance(result, (list, tuple)) else result
+                    return str(Path(chosen).resolve()) if chosen else None
+                return None
+            except Exception:
+                pass
         if self._root is None:
             return browse_folder_dialog(initial_dir)
         fut: Future[str | None] = Future()
@@ -297,15 +371,6 @@ class SpeedForgeDesktopApp:
             )
         )
         _pack_left(make_secondary_button(tb, "Settings", lambda: SettingsDialog(root, self), padx=10, pady=5))
-
-        make_secondary_button(
-            tb,
-            "Web UI ↗",
-            lambda: webbrowser.open(self.dashboard_url()),
-            padx=10,
-            pady=5,
-            bg=BG_INPUT,
-        ).pack(side=tk.RIGHT)
 
         # Live throughput sparkline card
         spark_card = tk.Frame(
@@ -831,26 +896,46 @@ class SpeedForgeDesktopApp:
         import pystray
         from .tray import create_tray_icon_image
 
+        def _on_open(*_args) -> None:
+            self._request_show_window()
+
+        def _on_new(*_args) -> None:
+            if self._webview_win is not None:
+                self._request_show_window()
+                self.server.push_ui_event("open_add_modal", url="")
+            else:
+                self.enqueue_ui("add_url", "")
+
+        def _on_change_dir(*_args) -> None:
+            if self._webview_win is not None:
+                chosen = self._on_daemon_browse_folder(str(self.server.download_dir))
+                if chosen:
+                    self.submit_async(self._set_default_dir_async(chosen))
+                    self.server.push_ui_event("toast", message=f"Default folder: {chosen}", kind="ok")
+            else:
+                self.enqueue_ui("change_default", None)
+
+        def _on_quit(*_args) -> None:
+            self._quitting = True
+            self._stop_flag.set()
+            if self._webview_win is not None:
+                with contextlib.suppress(Exception):
+                    self._webview_win.destroy()
+            else:
+                self.enqueue_ui("quit", None)
+
         menu = pystray.Menu(
-            pystray.MenuItem(
-                "Open SpeedForge", lambda *_: self.enqueue_ui("show_window", None), default=True
-            ),
-            pystray.MenuItem("New Download...", lambda *_: self.enqueue_ui("add_url", "")),
-            pystray.MenuItem(
-                "Change Default Save Folder...", lambda *_: self.enqueue_ui("change_default", None)
-            ),
+            pystray.MenuItem("Open SpeedForge", _on_open, default=True),
+            pystray.MenuItem("New Download...", _on_new),
+            pystray.MenuItem("Change Default Save Folder...", _on_change_dir),
             pystray.MenuItem(
                 "Clipboard Link Monitor",
                 self._toggle_clipboard,
                 checked=lambda _item: self.clipboard_watch,
             ),
             pystray.MenuItem("Pause All Downloads", lambda *_: self._pause_all()),
-            pystray.MenuItem("Open Web Dashboard (Browser)", lambda *_: webbrowser.open(self.dashboard_url())),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem(
-                "Quit SpeedForge",
-                lambda *_: (self._stop_flag.set(), self.enqueue_ui("quit", None)),
-            ),
+            pystray.MenuItem("Quit SpeedForge", _on_quit),
         )
         self._icon = pystray.Icon("SpeedForge", create_tray_icon_image(), "SpeedForge", menu)
         self._icon.run_detached()
@@ -858,27 +943,113 @@ class SpeedForgeDesktopApp:
     def _toggle_clipboard(self, *_args) -> None:
         self.clipboard_watch = not self.clipboard_watch
 
-    def run(self) -> None:
-        import tkinter as tk
+    def _clipboard_watch_loop(self) -> None:
+        from .tray import is_downloadable_clipboard_url
 
-        daemon_thread = threading.Thread(target=self._run_daemon_thread, daemon=True)
-        daemon_thread.start()
-        self._server_ready.wait(timeout=5.0)
+        while not self._stop_flag.is_set():
+            if self.clipboard_watch:
+                clip = _read_clipboard_text_win32()
+                if clip and clip != self._last_clip and is_downloadable_clipboard_url(clip):
+                    self._last_clip = clip
+                    url = clip.strip()
+                    if self.server.settings.ask_where_to_save:
+                        self._request_show_window()
+                        self.server.push_ui_event("open_add_modal", url=url)
+                    else:
+                        self.submit_async(self._quick_enqueue_clipboard(url))
+            self._stop_flag.wait(0.8)
+
+    def _run_webview(self) -> bool:
+        if os.environ.get("SPEEDFORGE_FORCE_TK") == "1":
+            return False
+        try:
+            import webview
+        except ImportError:
+            return False
+
+        try:
+            win = webview.create_window(
+                APP_NAME,
+                self.desktop_url(),
+                width=1080,
+                height=720,
+                min_size=(820, 560),
+                background_color=BG_CANVAS,
+                hidden=self.start_minimized,
+            )
+            self._webview_win = win
+
+            def _on_closing() -> bool:
+                if (
+                    self.server.settings.minimize_to_tray_on_close
+                    and self._icon is not None
+                    and not self._quitting
+                ):
+                    with contextlib.suppress(Exception):
+                        win.hide()
+                    return False
+                self._quitting = True
+                self._stop_flag.set()
+                return True
+
+            win.events.closing += _on_closing
+
+            def _apply_webview_titlebar() -> None:
+                import time
+
+                for delay in (0.0, 0.15, 0.45):
+                    if delay:
+                        time.sleep(delay)
+                    if apply_titlebar_by_title(APP_NAME, pid=os.getpid()):
+                        return
+
+            with contextlib.suppress(Exception):
+                win.events.shown += lambda: threading.Thread(
+                    target=_apply_webview_titlebar, daemon=True
+                ).start()
+
+            clip_thread = threading.Thread(target=self._clipboard_watch_loop, daemon=True)
+            clip_thread.start()
+
+            icon_path = Path(__file__).resolve().parent.parent / "packaging" / "speedforge.ico"
+            start_kwargs: dict[str, object] = {}
+            if sys.platform == "win32":
+                start_kwargs["gui"] = "edgechromium"
+                if icon_path.exists():
+                    start_kwargs["icon"] = str(icon_path)
+            try:
+                webview.start(**start_kwargs)
+            except TypeError:
+                start_kwargs.pop("icon", None)
+                webview.start(**start_kwargs)
+            return True
+        except Exception:
+            self._webview_win = None
+            return False
+
+    def _run_tkinter(self) -> None:
+        import tkinter as tk
 
         root = tk.Tk()
         self._build_main_window(root)
         if self.start_minimized:
             root.withdraw()
-        if self.open_browser:
-            webbrowser.open(self.dashboard_url())
+        root.after(250, self._refresh_ui)
+        root.mainloop()
+
+    def run(self) -> None:
+        daemon_thread = threading.Thread(target=self._run_daemon_thread, daemon=True)
+        daemon_thread.start()
+        self._server_ready.wait(timeout=5.0)
 
         with contextlib.suppress(Exception):
             self._start_tray_icon()
 
-        root.after(250, self._refresh_ui)
         try:
-            root.mainloop()
+            if not self._run_webview():
+                self._run_tkinter()
         finally:
+            self._quitting = True
             self._stop_flag.set()
             if self._icon is not None:
                 with contextlib.suppress(Exception):
