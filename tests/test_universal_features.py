@@ -268,7 +268,7 @@ def test_extension_manifest_and_privacy_policy():
     assert "webRequest" in manifest["optional_permissions"]
     assert "scripting" in manifest["optional_permissions"]
     assert "SpeedForge" in manifest["name"]
-    assert manifest["version"] == "1.2.0"
+    assert manifest["version"] == APP_VERSION
 
     ff_manifest = json.loads(
         (ROOT / "extension" / "targets" / "firefox" / "manifest.json").read_text(encoding="utf-8")
@@ -472,12 +472,12 @@ def test_updater_semver_and_release_payload_and_sha256(tmp_path):
 
 def test_packaging_manifests_valid_and_branded(capsys):
     assert APP_NAME == "SpeedForge"
-    assert APP_VERSION == "1.2.0"
+    assert APP_VERSION == "1.3.0"
     assert GITHUB_REPO == "nycure/SpeedForge"
 
     pyproj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert pyproj["project"]["name"] == "speedforge"
-    assert pyproj["project"]["version"] == "1.2.0"
+    assert pyproj["project"]["version"] == APP_VERSION
     assert pyproj["project"]["urls"]["Repository"] == f"https://github.com/{GITHUB_REPO}"
 
     for fname in ("com.dualdl.host.chrome.json", "com.dualdl.host.edge.json"):
