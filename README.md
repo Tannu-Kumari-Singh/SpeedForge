@@ -3,6 +3,7 @@
 **Combine your Wi-Fi and 5G/4G USB Tethering bandwidth natively on Windows — no VPN subscriptions, no external proxies, zero monthly data caps.**
 
 [![Microsoft Edge Add-on](https://img.shields.io/badge/Microsoft%20Edge-Extension%20Live-0078D7?logo=microsoftedge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/kleflgkjpejdnlpfolgieaendghjpncf)
+[![PyPI](https://img.shields.io/pypi/v/speedforge?label=PyPI&color=3776ab)](https://pypi.org/project/speedforge/)
 [![GitHub Releases](https://img.shields.io/github/v/release/nycure/SpeedForge?label=Download&color=22c55e)](https://github.com/nycure/SpeedForge/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0ea5e9)](#quick-start)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab)](#run-from-python-source)
@@ -38,7 +39,7 @@ flowchart LR
 | **Multi-Interface Bonding** | Simultaneous IPv4 + optional `--ipv6` bonding across Wi-Fi, Ethernet, and USB RNDIS/tethering adapters, plus multi-mirror bonding (`--mirror`) |
 | **Resilience & Disk Speed** | NTFS `FSCTL_SET_SPARSE` instant pre-allocation, crash-safe atomic `.part.meta.json` resume, offline watchdog, and presigned-URL expiry refresh (`403`/`410`) |
 | **HTTP Transports** | `aiohttp` (HTTP/1.1), `httpx` + `h2` (HTTP/2), and `curl_cffi` (browser TLS impersonation) |
-| **Desktop App & Tray** | Native Windows **Warm Editorial** UI (`SpeedForgeGUI.exe` / `--tray`) with Save-As destination confirmation, live throughput sparkline, folder memory, clipboard link watcher, and Windows startup toggle (`--autostart`) |
+| **Desktop App & Tray** | Native Windows **Warm Editorial** WebView2 UI (`SpeedForgeGUI.exe` / `--tray`, Tkinter fallback) with Save-As confirmation, scaled live throughput graph, ETA, per-adapter icons, folder memory, clipboard link watcher, and startup toggle (`--autostart`) |
 | **Browser Extension & Web UI** | Official [Microsoft Edge Add-on](https://microsoftedge.microsoft.com/addons/detail/kleflgkjpejdnlpfolgieaendghjpncf), Chromium MV3, and **Firefox** (`extension/targets/firefox/manifest.json`) + optional **Media Stream Sniffer**, **Batch Link Grabber**, per-job adapter selection, and localhost SSE dashboard at `http://127.0.0.1:9742` |
 | **Streams, Media & Torrents** | Multi-interface HLS (`.m3u8`) and DASH (`.mpd`) downloader (with one-click `ffmpeg` helper for muxing), `yt-dlp` extraction (`--extract-media`), and optional BitTorrent / `magnet:?` (`libtorrent`) |
 | **Scheduling & Automation** | **Night-Mode Scheduler**, Zip-Slip-safe archive extraction (`--extract`), Windows notifications (`--notify`), `--power-action sleep\|shutdown`, SHA-256 verification (`--sha256`), and in-app / CLI GitHub release auto-updater (`--check-update`) |
@@ -53,7 +54,7 @@ Keep your laptop connected to **Wi-Fi** and plug in your phone with **USB Tether
 ### 2. Choose How You Want to Use SpeedForge
 
 #### Option A: Browser Extension + Lightweight Companion *(Recommended for Browser Users)*
-1. Install **SpeedForge — Wi-Fi + 5G Download Combiner** from [Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/kleflgkjpejdnlpfolgieaendghjpncf) *(or load `extension/` unpacked in Chrome/Brave Developer mode)*.
+1. Install **SpeedForge — Wi-Fi + 5G Download Combiner** from [Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/kleflgkjpejdnlpfolgieaendghjpncf) *(or unzip `SpeedForge-Extension-Chromium-*.zip` from [GitHub Releases](https://github.com/nycure/SpeedForge/releases) — or build it with `python packaging/build_extensions.py` — and load it unpacked in Chrome/Brave Developer mode)*.
 2. On first install, the extension automatically opens a 2-step **Setup Guide** (`setup.html`) to download and install the lightweight **`SpeedForgeCompanion-Setup-win64.exe`** helper (with zero desktop GUI bloat; registers Native Messaging automatically).
 3. Once installed, the setup page auto-connects in seconds — no terminal windows or manual Bearer tokens needed.
 
@@ -86,7 +87,7 @@ SpeedForge runs a private HTTP/SSE server on `http://127.0.0.1:9742` so your bro
 **Do I need to enter it manually?**
 - **No, under normal use:**
   - With **Native Messaging** installed, your Edge/Chrome extension automatically retrieves the token (`com.dualdl.host`) and even wakes up the daemon if it isn't running.
-  - Clicking **Web UI** in the Desktop app (or running `--tray --open-browser`) opens `http://127.0.0.1:9742/#token=...` and authenticates automatically.
+  - Clicking **Dashboard** in the browser extension (or running `--tray --open-browser`) opens `http://127.0.0.1:9742/#token=...` and authenticates automatically; the Desktop app (`SpeedForgeGUI.exe`) embeds the live dashboard directly inside WebView2.
 - **If Edge or the Web Dashboard ever prompts for a token:**
   1. **Easiest fix:** Open `SpeedForgeGUI.exe` → **Settings** → **Install Browser Native Host (Edge/Chrome/Firefox)**, then reopen the extension popup.
   2. **Manual fallback:** Run `SpeedForge.exe --server` (which prints both the dashboard link and token), or copy the `"token"` field from `%USERPROFILE%\.dual_dl\server_token.json`.
@@ -186,7 +187,7 @@ speedforge_bridge/    Local HTTP/SSE daemon & browser integration (no tkinter / 
   └── web_ui/         Single-page Web Dashboard (index.html)
 
 speedforge_desktop/   Native Windows GUI & tray (WebView2/pywebview + tkinter fallback + pystray + Pillow)
-  ├── app.py          Main SpeedForge Desktop window & live sparkline
+  ├── app.py          Main SpeedForge Desktop window (WebView2 shell + Tkinter fallback)
   ├── dialogs.py      Save-As destination confirmation & Settings dialogs
   └── tray.py         Windows System Tray icon & clipboard URL monitor
 
@@ -213,7 +214,7 @@ pip install -r requirements.txt pytest
 python -m pytest -v
 ```
 
-Build **all standalone deliverables** (`SpeedForge.exe`, `SpeedForgeGUI.exe`, `SpeedForgeCompanion.exe`, Portable ZIPs, Extension ZIP, `SHA256SUMS.txt`, and optional Inno Setup installers `SpeedForge-Setup-*.exe` & `SpeedForgeCompanion-Setup-win64.exe`):
+Build **all standalone deliverables** (`SpeedForge.exe`, `SpeedForgeGUI.exe`, `SpeedForgeCompanion.exe`, Portable ZIPs, Chromium & Firefox extension ZIPs, `SHA256SUMS.txt`, and optional Inno Setup installers `SpeedForge-Setup-*.exe` & `SpeedForgeCompanion-Setup-win64.exe`):
 
 ```powershell
 pip install pyinstaller
