@@ -1,13 +1,15 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 PackageIdentifier: nycure.SpeedForge
 PackageVersion: 1.1.0
 PackageLocale: en-US
 Publisher: nycure
 PublisherUrl: https://github.com/nycure/SpeedForge
 PublisherSupportUrl: https://github.com/nycure/SpeedForge/issues
+Author: Nitin Yadav
 PackageName: SpeedForge
 PackageUrl: https://github.com/nycure/SpeedForge
 License: MIT
+LicenseUrl: https://github.com/nycure/SpeedForge/blob/main/LICENSE
 PrivacyUrl: https://github.com/nycure/SpeedForge/blob/main/PRIVACY.md
 ShortDescription: Combine Wi-Fi and 5G USB tethering speeds natively on Windows without a VPN.
 Description: >-
@@ -22,4 +24,4 @@ Tags:
   - usb-tethering
 ReleaseNotesUrl: https://github.com/nycure/SpeedForge/releases/tag/v1.1.0
 ManifestType: defaultLocale
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0

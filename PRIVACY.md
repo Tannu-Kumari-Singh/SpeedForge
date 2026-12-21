@@ -1,6 +1,7 @@
 # Privacy Policy — SpeedForge
 
 **Last Updated:** December 2026
+**Applies to:** v1.1.0 and later.
 
 SpeedForge (including the **Windows Desktop App**, **CLI**, **Extension Companion**, and **Browser Extension**) operates locally on your device.
 
@@ -14,6 +15,12 @@ SpeedForge (including the **Windows Desktop App**, **CLI**, **Extension Companio
   - On initial extension setup (`setup.html`), clicking **"Download SpeedForge Companion (.exe)"** triggers a standard browser download of `SpeedForgeCompanion-Setup-win64.exe` from GitHub Releases. No background downloads or silent executions ever occur.
 - **Local storage (`~/.dual_dl/` & browser storage):** Queue state, settings (download folder, adapter preferences, excluded domains/extensions), local bearer tokens (`server_token.json`), and Native Messaging configuration stay strictly on your device and are never synced to external servers.
 - **Optional Media Sniffer (`webRequest`) & Batch Link Grabber (`scripting`):** If explicitly enabled by the user, these optional browser permissions inspect only active-tab media stream URLs (`.m3u8`/`.mpd`/`.mp4`) or page links (`<a href>`) locally inside your browser so you can queue them to your own `http://127.0.0.1` SpeedForge daemon. No page content is ever sent to any third party.
+
+## Data Retention & Deletion
+- SpeedForge retains no user data on external servers. All queues, download URLs, settings, and `server_token.json` remain strictly on your device in `~/.dual_dl/` and inside browser extension storage.
+- Deleting `~/.dual_dl/` removes local queues, URLs, settings, and `server_token.json`.
+- Uninstalling SpeedForge removes its `com.dualdl.host` Native Messaging registration.
+- Uninstalling or clearing site/extension data for the browser extension removes its local browser storage.
 
 ## Contact
 - Project repository: https://github.com/nycure/SpeedForge
