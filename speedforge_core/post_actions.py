@@ -195,7 +195,12 @@ def get_windows_autostart_command(exe_path: Path | None = None) -> str:
             return f'"{cur}" {flag}'
         return f'"{cur}" --tray'
     root_gui = Path(__file__).resolve().parent.parent / "speedforge_gui.py"
-    return f'"{sys.executable}" "{root_gui}" --minimized'
+    if root_gui.exists():
+        return f'"{sys.executable}" "{root_gui}" --minimized'
+    gui_cmd = shutil.which("speedforge-gui")
+    if gui_cmd:
+        return f'"{gui_cmd}" --minimized'
+    return f'"{sys.executable}" -m speedforge_cli.main --tray --minimized'
 
 
 def get_windows_autostart(*, reg_module=None) -> bool:

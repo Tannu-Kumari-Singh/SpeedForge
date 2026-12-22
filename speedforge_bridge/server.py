@@ -964,6 +964,11 @@ class DownloadQueueServer:
         job = self.jobs.get(job_id)
         if not job:
             return web.json_response({"error": "Job not found"}, status=404)
+        if job.status in ("downloading", "completed") or (job.task is not None and not job.task.done()):
+            return web.json_response(
+                {"error": f"Cannot change folder while job is '{job.status}'"},
+                status=409,
+            )
         body: dict[str, Any] = {}
         with contextlib.suppress(Exception):
             parsed = await request.json()
@@ -981,6 +986,11 @@ class DownloadQueueServer:
             )
             if not chosen:
                 return web.json_response({"cancelled": True, "job": job.to_dict()})
+            if job.status in ("downloading", "completed") or (job.task is not None and not job.task.done()):
+                return web.json_response(
+                    {"error": f"Cannot change folder while job is '{job.status}'"},
+                    status=409,
+                )
         if not chosen:
             return web.json_response({"error": "Field 'save_dir' is required"}, status=400)
         try:
