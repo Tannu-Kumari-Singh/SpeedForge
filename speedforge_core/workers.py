@@ -20,9 +20,14 @@ def resolve_iface_initial_workers(
 ) -> int:
     if not iface_workers_map:
         return default_workers
+    ip_low = iface.ip.lower()
+    name_low = iface.name.lower()
     for key, val in iface_workers_map.items():
         kl = key.lower()
-        if kl == iface.ip.lower() or kl in iface.name.lower():
+        if kl == ip_low or kl == name_low:
+            return max(1, val)
+    for key, val in iface_workers_map.items():
+        if key.lower() in name_low:
             return max(1, val)
     return default_workers
 
@@ -40,6 +45,9 @@ async def monitor_interface_recovery(
     verbose: bool,
     backend: str = "auto",
     reporter: ProgressReporter | None = None,
+    proxy: str | None = None,
+    per_iface_dns: bool = False,
+    use_doh: bool = False,
 ) -> None:
     """Periodically check if a quarantined interface has come back online."""
     rep = resolve_reporter(reporter)
@@ -70,6 +78,9 @@ async def monitor_interface_recovery(
                     ssl_setting,
                     timeout_sec=min(timeout_sec, 10.0),
                     backend=backend,
+                    proxy=proxy,
+                    per_iface_dns=per_iface_dns and not proxy,
+                    use_doh=use_doh,
                 )
                 if (
                     res.total_size == expected_probe.total_size
@@ -113,6 +124,7 @@ async def monitor_interface_recovery(
                 backoff = min(backoff * 1.5, 15.0)
     finally:
         iface.monitor_running = False
+        iface.monitor_task = None
 
 
 async def _flush_buffer(
@@ -129,9 +141,9 @@ async def _flush_buffer(
     data = bytes(buf)
     buf.clear()
     write_offset = chunk.written_end
-    await writer.write_at(write_offset, data)
     n = len(data)
-    await coordinator.record_written(chunk, write_offset, n)
+    await asyncio.shield(writer.write_at(write_offset, data))
+    await asyncio.shield(coordinator.record_written(chunk, write_offset, n))
     if chunk.cap_reserved > 0:
         consumed = min(n, chunk.cap_reserved)
         chunk.cap_reserved -= consumed
@@ -151,36 +163,49 @@ async def _refresh_presigned_mirror(
     ssl_setting: bool,
     timeout_sec: float,
     backend: str,
+    stale_url: str | None = None,
+    proxy: str | None = None,
+    per_iface_dns: bool = False,
+    use_doh: bool = False,
 ) -> bool:
-    """Re-probe original source_url when a redirected/presigned final_url returns 403/410."""
-    try:
-        res = await probe_url_on_interface(
-            source_url,
-            iface.info,
-            headers,
-            ssl_setting,
-            timeout_sec=min(timeout_sec, 10.0),
-            backend=backend,
-        )
-        if res.total_size != coordinator.total_size or not res.supports_ranges:
+    """Re-probe original source_url when a redirected/presigned final_url returns 401/403/410."""
+    lock = iface.refresh_locks.setdefault(source_url, asyncio.Lock())
+    async with lock:
+        # If another concurrent worker already refreshed the URL while we waited, reuse it immediately
+        current_url = mirror.final_url if mirror is not None else iface.target_url
+        if stale_url is not None and current_url != stale_url:
+            return True
+        try:
+            res = await probe_url_on_interface(
+                source_url,
+                iface.info,
+                headers,
+                ssl_setting,
+                timeout_sec=min(timeout_sec, 10.0),
+                backend=backend,
+                proxy=proxy,
+                per_iface_dns=per_iface_dns and not proxy,
+                use_doh=use_doh,
+            )
+            if res.total_size != coordinator.total_size or not res.supports_ranges:
+                return False
+            if res.cookies:
+                iface.session.update_cookies(res.cookies)
+            if mirror is not None:
+                if res.final_url == current_url:
+                    return False
+                mirror.final_url = res.final_url
+                mirror.cookies = dict(res.cookies)
+                mirror.consecutive_errors = 0
+                mirror.cooldown_until = 0.0
+                mirror.permanently_blocked = False
+            else:
+                if res.final_url == current_url:
+                    return False
+                iface.target_url = res.final_url
+            return True
+        except Exception:
             return False
-        if res.cookies:
-            iface.session.update_cookies(res.cookies)
-        if mirror is not None:
-            if res.final_url == mirror.final_url:
-                return False
-            mirror.final_url = res.final_url
-            mirror.cookies = dict(res.cookies)
-            mirror.consecutive_errors = 0
-            mirror.cooldown_until = 0.0
-            mirror.permanently_blocked = False
-        else:
-            if res.final_url == iface.target_url:
-                return False
-            iface.target_url = res.final_url
-        return True
-    except Exception:
-        return False
 
 
 async def _try_failover_backend(
@@ -300,7 +325,7 @@ async def _execute_chunk_attempt(
             if mirror is not None and has_alt_mirror:
                 mirror.cooldown_until = time.monotonic() + backoff_sleep
                 return True, False, True, False, None, 0.0
-            if auto_failover_backend and getattr(iface.session, "name", "aiohttp") == "aiohttp":
+            if auto_failover_backend and getattr(iface.session, "name", "aiohttp") in ("aiohttp", "curl_cffi"):
                 switched = await _try_failover_backend(
                     iface,
                     headers=headers,
@@ -335,12 +360,16 @@ async def _execute_chunk_attempt(
                     ssl_setting=ssl_setting,
                     timeout_sec=timeout_sec,
                     backend=backend,
+                    stale_url=target_url,
+                    proxy=proxy,
+                    per_iface_dns=per_iface_dns,
+                    use_doh=use_doh,
                 )
                 if refreshed:
                     return True, True, True, False, None, 0.0
             if resp.status == 410:
                 return False, False, False, False, f"Server returned HTTP {resp.status} ({resp.reason})", 0.0
-            if auto_failover_backend and getattr(iface.session, "name", "aiohttp") == "aiohttp":
+            if auto_failover_backend and getattr(iface.session, "name", "aiohttp") in ("aiohttp", "curl_cffi"):
                 switched = await _try_failover_backend(
                     iface,
                     headers=headers,
@@ -592,7 +621,7 @@ async def worker_loop(
                         )
 
                 if net_error and iface.consecutive_net_errors >= 3:
-                    if auto_failover_backend and getattr(iface.session, "name", "aiohttp") == "aiohttp":
+                    if auto_failover_backend and getattr(iface.session, "name", "aiohttp") in ("aiohttp", "curl_cffi"):
                         await _try_failover_backend(
                             iface,
                             headers=headers,
@@ -605,7 +634,7 @@ async def worker_loop(
                     iface.quarantined_until = time.monotonic() + 2.0
                     if not iface.monitor_running:
                         iface.monitor_running = True
-                        asyncio.create_task(
+                        iface.monitor_task = asyncio.create_task(
                             monitor_interface_recovery(
                                 iface=iface,
                                 coordinator=coordinator,
@@ -619,6 +648,9 @@ async def worker_loop(
                                 verbose=verbose,
                                 backend=expected_probe.effective_backend,
                                 reporter=rep,
+                                proxy=proxy,
+                                per_iface_dns=per_iface_dns,
+                                use_doh=use_doh,
                             )
                         )
 
@@ -636,7 +668,7 @@ async def worker_loop(
 
             if backoff_sleep > 0 and not coordinator.is_finished():
                 with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(coordinator.stop_event.wait(), timeout=backoff_sleep)
+                    await asyncio.wait_for(coordinator.finished_event.wait(), timeout=backoff_sleep)
     finally:
         iface.slot_tasks.pop(slot_id, None)
 

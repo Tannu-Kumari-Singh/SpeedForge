@@ -123,6 +123,16 @@ def get_windows_adapter_maps() -> tuple[dict[str, int], dict[int, tuple[str, ...
             ("FirstAnycastAddress", ctypes.c_void_p),
             ("FirstMulticastAddress", ctypes.c_void_p),
             ("FirstDnsServerAddress", ctypes.POINTER(IP_ADAPTER_DNS_SERVER_ADDRESS_XP)),
+            ("DnsSuffix", wintypes.LPWSTR),
+            ("Description", wintypes.LPWSTR),
+            ("FriendlyName", wintypes.LPWSTR),
+            ("PhysicalAddress", ctypes.c_ubyte * 8),
+            ("PhysicalAddressLength", wintypes.DWORD),
+            ("Flags", wintypes.DWORD),
+            ("Mtu", wintypes.DWORD),
+            ("IfType", wintypes.DWORD),
+            ("OperStatus", ctypes.c_int),
+            ("Ipv6IfIndex", wintypes.DWORD),
         ]
 
         iphlpapi = ctypes.WinDLL("iphlpapi")
@@ -137,15 +147,20 @@ def get_windows_adapter_maps() -> tuple[dict[str, int], dict[int, tuple[str, ...
 
         ip_to_idx: dict[str, int] = {}
         dns_map: dict[int, tuple[str, ...]] = {}
+        min_v6_len = ctypes.sizeof(IP_ADAPTER_ADDRESSES_PARTIAL)
         ptr = ctypes.cast(buf, ctypes.POINTER(IP_ADAPTER_ADDRESSES_PARTIAL))
         while ptr:
             item = ptr.contents
-            if_idx = int(item.IfIndex)
+            if_idx_v4 = int(item.IfIndex)
+            if_idx_v6 = int(item.Ipv6IfIndex) if item.Length >= min_v6_len else 0
             up = item.FirstUnicastAddress
             while up:
                 uip = _sockaddr_to_ip(up.contents.Address.lpSockaddr)
                 if uip and uip not in ip_to_idx:
-                    ip_to_idx[uip] = if_idx
+                    is_v6 = ":" in uip
+                    chosen = if_idx_v6 if is_v6 and if_idx_v6 > 0 else if_idx_v4
+                    if chosen > 0:
+                        ip_to_idx[uip] = chosen
                 up = up.contents.Next
             servers: list[str] = []
             dp = item.FirstDnsServerAddress
@@ -155,7 +170,9 @@ def get_windows_adapter_maps() -> tuple[dict[str, int], dict[int, tuple[str, ...
                     servers.append(dip)
                 dp = dp.contents.Next
             if servers:
-                dns_map[if_idx] = tuple(servers)
+                for idx_key in (if_idx_v4, if_idx_v6):
+                    if idx_key > 0:
+                        dns_map[idx_key] = tuple(servers)
             ptr = item.Next
         return ip_to_idx, dns_map
     except OSError:

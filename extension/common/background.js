@@ -18,6 +18,24 @@ const tabMediaCache = new Map();
 const tabsWithBadgeOverride = new Set();
 let lastGlobalSpeedText = "";
 let webRequestHooked = false;
+let mediaSnifferEnabledCache = false;
+let snifferPermittedCache = false;
+
+async function hydrateSessionMediaState() {
+  if (!chrome.storage?.session) return;
+  try {
+    const all = await chrome.storage.session.get(null);
+    for (const [k, v] of Object.entries(all || {})) {
+      if (k.startsWith("media_") && Array.isArray(v)) {
+        const tid = Number(k.slice(6));
+        if (Number.isFinite(tid) && tid >= 0 && v.length > 0 && !tabMediaCache.has(tid)) {
+          tabMediaCache.set(tid, v);
+          tabsWithBadgeOverride.add(tid);
+        }
+      }
+    }
+  } catch {}
+}
 
 async function getSettings() {
   const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
@@ -160,9 +178,9 @@ async function sendToDaemon({ url, filename, referer, settings, streamQuality })
   return resp.json();
 }
 
-async function resolveReadySettings(allowAutoLaunch = true) {
+async function resolveReadySettings(allowAutoLaunch = true, forceRepair = false) {
   let settings = await getSettings();
-  if (settings.token && (await isDaemonOnline(settings.port))) {
+  if (!forceRepair && settings.token && (await isDaemonOnline(settings.port))) {
     return { settings, nativeResult: { ok: true } };
   }
   if (allowAutoLaunch) {
@@ -202,9 +220,17 @@ function updateBadge(tabId, items) {
   }
 }
 
-function recordMediaItem(tabId, urlStr, kind) {
+async function recordMediaItem(tabId, urlStr, kind) {
   if (!tabId || tabId < 0 || !/^https?:\/\//i.test(urlStr)) return;
   if (urlStr.startsWith("http://127.0.0.1")) return;
+  if (!tabMediaCache.has(tabId) && chrome.storage?.session) {
+    try {
+      const saved = await chrome.storage.session.get(`media_${tabId}`);
+      if (Array.isArray(saved?.[`media_${tabId}`])) {
+        tabMediaCache.set(tabId, saved[`media_${tabId}`]);
+      }
+    } catch {}
+  }
   const list = tabMediaCache.get(tabId) || [];
   if (list.some((x) => x.url === urlStr)) return;
   let label = urlStr.split("?")[0].split("/").pop() || "stream";
@@ -217,27 +243,53 @@ function recordMediaItem(tabId, urlStr, kind) {
   updateBadge(tabId, next);
 }
 
-function attachWebRequestSniffer() {
-  if (webRequestHooked || !chrome.webRequest?.onBeforeRequest) return;
-  webRequestHooked = true;
-  chrome.webRequest.onBeforeRequest.addListener(
-    async (details) => {
-      if (details.tabId < 0) return;
-      if (!MEDIA_URL_RE.test(details.url)) return;
-      const settings = await getSettings();
+function onBeforeMediaRequest(details) {
+  if (!mediaSnifferEnabledCache && !snifferPermittedCache) return;
+  if (details.tabId < 0) return;
+  if (!MEDIA_URL_RE.test(details.url)) return;
+  getSettings()
+    .then((settings) => {
+      mediaSnifferEnabledCache = Boolean(settings.mediaSnifferEnabled);
       if (!settings.mediaSnifferEnabled) return;
       const m = details.url.match(MEDIA_URL_RE);
       const ext = m ? m[0].replace(/[^a-z0-9]/gi, "").toLowerCase() : "media";
       recordMediaItem(details.tabId, details.url, ext.toUpperCase());
-    },
-    { urls: ["<all_urls>"] }
-  );
+    })
+    .catch(() => {});
 }
 
+function attachWebRequestSniffer() {
+  if (webRequestHooked || !chrome.webRequest?.onBeforeRequest) return;
+  chrome.webRequest.onBeforeRequest.addListener(
+    onBeforeMediaRequest,
+    { urls: ["<all_urls>"] }
+  );
+  webRequestHooked = true;
+  snifferPermittedCache = true;
+}
+
+// MV3 requires webRequest listeners to be registered synchronously at top-level when already granted
+if (chrome.webRequest?.onBeforeRequest) {
+  try {
+    attachWebRequestSniffer();
+  } catch {}
+}
+
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area === "local" && changes.mediaSnifferEnabled) {
+    mediaSnifferEnabledCache = Boolean(changes.mediaSnifferEnabled.newValue);
+  }
+});
+
 async function initMediaSnifferIfPermitted() {
+  try {
+    const settings = await getSettings();
+    mediaSnifferEnabledCache = Boolean(settings.mediaSnifferEnabled);
+  } catch {}
   if (!chrome.permissions?.contains) return;
   try {
     const has = await chrome.permissions.contains({ permissions: ["webRequest"] });
+    snifferPermittedCache = Boolean(has);
     if (has) attachWebRequestSniffer();
   } catch {}
 }
@@ -397,21 +449,41 @@ chrome.downloads.onCreated.addListener(async (item) => {
     const minBytes = Math.max(0, Number(settings.minSizeMb || 0)) * 1024 * 1024;
     if (item.fileSize && item.fileSize > 0 && item.fileSize < minBytes) return;
 
-    const { settings: ready } = await resolveReadySettings(true);
+    let { settings: ready } = await resolveReadySettings(true);
     if (!ready) return;
 
+    const leafName = item.filename ? item.filename.replace(/\\/g, "/").split("/").pop() : "";
+    let res;
+    try {
+      res = await sendToDaemon({
+        url: targetUrl,
+        filename: leafName,
+        referer: item.referrer || "",
+        settings: ready
+      });
+    } catch (firstErr) {
+      if (String(firstErr).includes("HTTP 401")) {
+        const repaired = await resolveReadySettings(true, true);
+        if (!repaired.settings) {
+          throw firstErr;
+        }
+        ready = repaired.settings;
+        res = await sendToDaemon({
+          url: targetUrl,
+          filename: leafName,
+          referer: item.referrer || "",
+          settings: ready
+        });
+      } else {
+        throw firstErr;
+      }
+    }
+
+    // Only cancel & erase the browser download AFTER the daemon accepts the job
     await chrome.downloads.cancel(item.id);
     if (chrome.downloads.erase) {
       try { await chrome.downloads.erase({ id: item.id }); } catch {}
     }
-
-    const leafName = item.filename ? item.filename.replace(/\\/g, "/").split("/").pop() : "";
-    const res = await sendToDaemon({
-      url: targetUrl,
-      filename: leafName,
-      referer: item.referrer || "",
-      settings: ready
-    });
     notifyUser("Sent to SpeedForge", res.job?.filename || leafName || targetUrl);
     scheduleSpeedBadgePoll(800);
   } catch (err) {
@@ -508,7 +580,9 @@ if (chrome.alarms?.create && chrome.alarms?.onAlarm) {
   } catch {}
 }
 
-initMediaSnifferIfPermitted();
-pollSpeedBadgeOnce().then((active) => {
-  if (active) scheduleSpeedBadgePoll(2000);
+hydrateSessionMediaState().finally(() => {
+  initMediaSnifferIfPermitted();
+  pollSpeedBadgeOnce().then((active) => {
+    if (active) scheduleSpeedBadgePoll(2000);
+  });
 });

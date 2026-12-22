@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -450,7 +452,15 @@ def try_focus_running_instance(
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(req, timeout=0.8) as resp:
-            return resp.status == 200
+            if resp.status != 200:
+                return False
+            raw = resp.read().decode("utf-8", errors="replace")
+            if raw.strip():
+                with contextlib.suppress(json.JSONDecodeError, ValueError):
+                    data = json.loads(raw)
+                    if isinstance(data, dict) and data.get("shown") is False:
+                        return False
+            return True
     except (OSError, urllib.error.URLError, ValueError):
         return False
 
@@ -458,10 +468,9 @@ def try_focus_running_instance(
 def gui_main() -> int:
     """Entry point for SpeedForgeGUI.exe (noconsole GUI launcher)."""
     _ensure_stdio_handles()
-    if len(sys.argv) <= 1:
-        sys.argv = [sys.argv[0], "--tray"]
-    elif sys.argv[1:] == ["--minimized"]:
-        sys.argv = [sys.argv[0], "--tray", "--minimized"]
+    extra = sys.argv[1:]
+    if "--tray" not in extra and "--help" not in extra and "--version" not in extra:
+        sys.argv = [sys.argv[0], "--tray", *extra]
     return main()
 
 
@@ -570,17 +579,21 @@ def main() -> int:
             console.print("[red]Error:[/red] No active network interfaces found for benchmark.")
             return 1
         console.print(f"[cyan]Running bonding benchmark against:[/cyan] {args.benchmark_url}")
-        result = asyncio.run(
-            run_bonding_benchmark(
-                interfaces,
-                url=args.benchmark_url,
-                backend=args.backend,
-                ssl_setting=not args.insecure,
-                proxy=args.proxy,
-                per_iface_dns=not args.no_per_iface_dns,
-                use_doh=args.doh,
+        try:
+            result = asyncio.run(
+                run_bonding_benchmark(
+                    interfaces,
+                    url=args.benchmark_url,
+                    backend=args.backend,
+                    ssl_setting=not args.insecure,
+                    proxy=args.proxy,
+                    per_iface_dns=not args.no_per_iface_dns,
+                    use_doh=args.doh,
+                )
             )
-        )
+        except DownloadError as exc:
+            console.print(f"[red]Benchmark failed:[/red] {exc}")
+            return 1
         tbl = Table(title="SpeedForge Bonding Benchmark")
         tbl.add_column("Link", style="cyan")
         tbl.add_column("Speed (MB/s)", justify="right")
@@ -626,7 +639,11 @@ def main() -> int:
             start_minimized=args.minimized,
             schedule_window_override=args.schedule,
         )
-        app.run()
+        try:
+            app.run()
+        except DownloadError as exc:
+            console.print(f"[red]Desktop GUI error:[/red] {exc}")
+            return 1
         return 0
 
     if not args.url and not args.input_file and not args.server:
@@ -707,6 +724,7 @@ def main() -> int:
                     power_action=args.power_action,
                     stream_quality=args.quality,
                     force_stream=(args.stream != "auto"),
+                    stream_mode=args.stream,
                     workers_per_iface=args.workers,
                     iface_workers=iface_workers_map,
                     auto_scale=not args.no_auto_scale,

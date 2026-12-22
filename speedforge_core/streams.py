@@ -114,9 +114,8 @@ def parse_hls_master_extended(
     seen_sub_urls: set[str] = set()
     variants: list[tuple[int, int, tuple[str, str | None]]] = []
 
-    i = 0
-    while i < len(lines):
-        ln = lines[i]
+    # Two-pass parse so #EXT-X-MEDIA:TYPE=AUDIO appearing after #EXT-X-STREAM-INF is still linked
+    for ln in lines:
         if ln.startswith("#EXT-X-MEDIA:"):
             attrs = _parse_attr_list(ln.split(":", 1)[1])
             mtype = attrs.get("TYPE")
@@ -130,7 +129,11 @@ def parse_hls_master_extended(
                     seen_sub_urls.add(sub_url)
                     label = attrs.get("LANGUAGE") or attrs.get("NAME") or f"sub{len(subtitles) + 1}"
                     subtitles.append((sanitize_filename(label, fallback="sub"), sub_url))
-        elif ln.startswith("#EXT-X-STREAM-INF:"):
+
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("#EXT-X-STREAM-INF:"):
             attrs = _parse_attr_list(ln.split(":", 1)[1])
             bw = int(attrs.get("BANDWIDTH", "0") or 0)
             res = attrs.get("RESOLUTION", "")
@@ -311,6 +314,8 @@ def parse_dash_mpd(xml_text: str, base_url: str, quality: str = "best") -> dict[
             if not mime and rep_mime:
                 mime = rep_mime
 
+        if "text" in mime or "subtitle" in mime or "caption" in mime or "vtt" in mime or "ttml" in mime:
+            continue
         kind = "audio" if "audio" in mime else "video"
         if kind in tracks:
             continue
@@ -832,6 +837,10 @@ async def download_stream(
         await asyncio.to_thread(_concat_files, seg_paths, joined)
         track_files[kind] = joined
 
+    if not track_files:
+        shutil.rmtree(seg_root, ignore_errors=True)
+        raise DownloadError(f"No downloadable segments found in {stream_kind.upper()} manifest: {url}")
+
     if len(track_files) == 1:
         only_file = next(iter(track_files.values()))
         safe_replace(only_file, part_path)
@@ -839,6 +848,9 @@ async def download_stream(
     elif "video" in track_files and "audio" in track_files:
         ffmpeg = shutil.which("ffmpeg")
         if ffmpeg:
+            ext_low = final_path.suffix.lower().lstrip(".")
+            fmt_map = {"mp4": "mp4", "m4v": "mp4", "mkv": "matroska", "webm": "webm", "ts": "mpegts", "mov": "mov"}
+            mux_fmt = fmt_map.get(ext_low, "mp4")
             mux_cmd = [
                 ffmpeg,
                 "-y",
@@ -848,6 +860,8 @@ async def download_stream(
                 str(track_files["audio"]),
                 "-c",
                 "copy",
+                "-f",
+                mux_fmt,
                 str(part_path),
             ]
             proc = await asyncio.to_thread(

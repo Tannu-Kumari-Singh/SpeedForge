@@ -132,6 +132,8 @@ class InterfaceRuntime:
     quarantined_until: float = 0.0
     permanently_blocked: bool = False
     monitor_running: bool = False
+    monitor_task: asyncio.Task | None = None
+    refresh_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     ema_bps: float = 0.0
     ttfb_ewma_sec: float = 0.0
     byte_cap: int | None = None
@@ -350,8 +352,11 @@ class DownloadCoordinator:
                         ):
                             nxt = self.pending.popleft()
                             chunk.end_excl = nxt.end_excl
+                    now = time.monotonic()
                     chunk.iface_idx = iface.idx
-                    chunk.last_progress_time = time.monotonic()
+                    chunk.last_progress_time = now
+                    chunk.rate_window_start = now
+                    chunk.rate_window_bytes = 0
                     if iface.byte_cap is not None:
                         chunk.cap_reserved = iface.reserve_cap_bytes(chunk.end_excl - chunk.written_end)
                     self.in_flight[chunk.chunk_id] = chunk
@@ -458,7 +463,12 @@ class DownloadCoordinator:
 
             if self.tracker.is_complete(self.total_size):
                 self.mark_done()
-            elif not self.pending and not self.in_flight and not self.tracker.is_complete(self.total_size):
+            elif (
+                not self.pending
+                and not self.in_flight
+                and not self.stop_event.is_set()
+                and not self.tracker.is_complete(self.total_size)
+            ):
                 missing = self.tracker.missing_intervals(self.total_size)
                 self.mark_stopped(
                     f"Download incomplete: {len(missing)} missing byte range(s) remain"

@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import time
 
+from .adapter_stats import resolve_iface_byte_cap
 from .backends import create_backend_session
 from .interfaces import detect_interfaces
 from .models import MirrorTarget, ProbeResult
@@ -39,11 +40,16 @@ async def _try_hotplug_interfaces(
     verbose: bool,
     reporter: ProgressReporter | None = None,
     detect_fn=None,
+    proxy: str | None = None,
+    use_doh: bool = False,
+    iface_caps: dict[str, int] | None = None,
+    auto_failover_backend: bool = False,
 ) -> None:
     rep = resolve_reporter(reporter)
     now = time.monotonic()
     existing_ips = {rt.info.ip for rt in ifaces}
     _detect = detect_fn or detect_interfaces
+    effective_dns = per_iface_dns and not proxy
     detected = (
         _detect(include_virtual=include_virtual, include_ipv6=True)
         if include_ipv6
@@ -65,7 +71,7 @@ async def _try_hotplug_interfaces(
             continue
         resolver: InterfaceAwareResolver | None = None
         try:
-            resolver = InterfaceAwareResolver(cand) if per_iface_dns else None
+            resolver = InterfaceAwareResolver(cand, use_doh=use_doh) if effective_dns else None
             probe_res = await probe_url_on_interface(
                 original_url,
                 cand,
@@ -74,6 +80,9 @@ async def _try_hotplug_interfaces(
                 timeout_sec=min(timeout_sec, 10.0),
                 resolver=resolver,
                 backend=expected_probe.effective_backend,
+                proxy=proxy,
+                per_iface_dns=effective_dns,
+                use_doh=use_doh,
             )
             if (
                 probe_res.total_size != expected_probe.total_size
@@ -110,12 +119,16 @@ async def _try_hotplug_interfaces(
                 timeout_sec=timeout_sec,
                 headers=iface_headers,
                 resolver=resolver if probe_res.effective_backend == "aiohttp" else None,
+                proxy=proxy,
+                per_iface_dns=effective_dns,
+                use_doh=use_doh,
             )
             if probe_res.cookies:
                 session.update_cookies(probe_res.cookies)
             iface_task = progress.add_task(
                 f"[green]+ {cand.short_name} ({cand.ip})", total=None
             )
+            byte_cap = resolve_iface_byte_cap(cand, iface_caps) if iface_caps else None
             new_rt = InterfaceRuntime(
                 idx=len(ifaces),
                 info=cand,
@@ -134,6 +147,7 @@ async def _try_hotplug_interfaces(
                         cookies=dict(probe_res.cookies),
                     )
                 ],
+                byte_cap=byte_cap,
             )
             ifaces.append(new_rt)
             existing_ips.add(cand.ip)
@@ -152,6 +166,10 @@ async def _try_hotplug_interfaces(
                 manual_ips=False,
                 verbose=verbose,
                 reporter=rep,
+                auto_failover_backend=auto_failover_backend,
+                proxy=proxy,
+                per_iface_dns=effective_dns,
+                use_doh=use_doh,
             )
             async with coordinator.cond:
                 coordinator.cond.notify_all()

@@ -25,6 +25,7 @@ from speedforge_core.torrents import is_libtorrent_available, is_torrent_target
 from speedforge_core.updater import (
     check_for_updates,
     download_and_verify_update,
+    is_msix_package,
     launch_installer,
     resolve_update_sha256,
 )
@@ -976,6 +977,11 @@ class SettingsDialog:
         self.messagebox.showinfo("Install FFmpeg", f"Run in terminal:\n\n{cmd}", parent=self.win)
 
     def _check_updates(self) -> None:
+        if is_msix_package():
+            msg = f"Updates for v{APP_VERSION} are managed by the Microsoft Store."
+            self.status_var.set(msg)
+            self.messagebox.showinfo("Microsoft Store Build", msg, parent=self.win)
+            return
         if self._update_busy:
             return
         self._update_busy = True
@@ -989,6 +995,10 @@ class SettingsDialog:
                 if self.win.winfo_exists():
                     self._update_btn.configure(state=self.tk.NORMAL, text="Check & Install Updates")
 
+        import queue as _q
+
+        result_q: _q.Queue[tuple[object, object, str | None]] = _q.Queue()
+
         async def _check() -> None:
             info = None
             resolved_sha = None
@@ -999,51 +1009,61 @@ class SettingsDialog:
                     resolved_sha = await resolve_update_sha256(info)
             except Exception as exc:
                 err_msg = f"Update check failed: {exc}"
+            result_q.put((info, resolved_sha, err_msg))
 
-            def _apply_local() -> None:
-                _restore_btn()
-                if err_msg is not None or info is None:
-                    msg = err_msg or "Update check failed"
-                    self.app.enqueue_ui("status_msg", msg)
-                    with contextlib.suppress(Exception):
-                        if self.win.winfo_exists():
-                            self.status_var.set(msg)
-                    return
+        def _poll_result() -> None:
+            try:
+                info, resolved_sha, err_msg = result_q.get_nowait()
+            except _q.Empty:
+                with contextlib.suppress(Exception):
+                    if self.win.winfo_exists():
+                        self.win.after(150, _poll_result)
+                        return
+                self._update_busy = False
+                return
 
-                if not info.update_available:
-                    msg = f"Up to date (v{info.current_version})"
-                    self.app.enqueue_ui("status_msg", msg)
-                    with contextlib.suppress(Exception):
-                        if self.win.winfo_exists():
-                            self.status_var.set(msg)
-                    return
+            _restore_btn()
+            if err_msg is not None or info is None:
+                msg = err_msg or "Update check failed"
+                self.app.enqueue_ui("status_msg", msg)
+                with contextlib.suppress(Exception):
+                    if self.win.winfo_exists():
+                        self.status_var.set(msg)
+                return
 
-                if info.asset_url:
-                    msg = f"Update v{info.latest_version} ready!"
-                    self.app.enqueue_ui("status_msg", msg)
-                    with contextlib.suppress(Exception):
-                        if self.win.winfo_exists():
-                            self.status_var.set(msg)
-                    want_auto = self.messagebox.askyesnocancel(
-                        "SpeedForge Update Available",
-                        f"New version v{info.latest_version} is available (installed: v{info.current_version}).\n\n"
-                        f"Download {info.asset_name or 'installer'} now via SpeedForge, verify SHA-256, and run setup?\n\n"
-                        "(Choose No to open the GitHub Releases page instead.)",
-                        parent=self.win if self.win.winfo_exists() else self.app._root,
-                    )
-                    if want_auto is True:
-                        self.app.submit_async(self._download_and_run_update(info, resolved_sha))
-                    elif want_auto is False:
-                        webbrowser.open(info.release_url)
-                else:
-                    msg = f"Update available: v{info.latest_version} — opening Releases"
-                    self.app.enqueue_ui("status_msg", msg)
+            if not info.update_available:
+                msg = f"Up to date (v{info.current_version})"
+                self.app.enqueue_ui("status_msg", msg)
+                with contextlib.suppress(Exception):
+                    if self.win.winfo_exists():
+                        self.status_var.set(msg)
+                return
+
+            if info.asset_url:
+                msg = f"Update v{info.latest_version} ready!"
+                self.app.enqueue_ui("status_msg", msg)
+                with contextlib.suppress(Exception):
+                    if self.win.winfo_exists():
+                        self.status_var.set(msg)
+                want_auto = self.messagebox.askyesnocancel(
+                    "SpeedForge Update Available",
+                    f"New version v{info.latest_version} is available (installed: v{info.current_version}).\n\n"
+                    f"Download {info.asset_name or 'installer'} now via SpeedForge, verify SHA-256, and run setup?\n\n"
+                    "(Choose No to open the GitHub Releases page instead.)",
+                    parent=self.win if self.win.winfo_exists() else self.app._root,
+                )
+                if want_auto is True:
+                    self.app.submit_async(self._download_and_run_update(info, resolved_sha))
+                elif want_auto is False:
                     webbrowser.open(info.release_url)
-
-            with contextlib.suppress(Exception):
-                self.win.after(0, _apply_local)
+            else:
+                msg = f"Update available: v{info.latest_version} — opening Releases"
+                self.app.enqueue_ui("status_msg", msg)
+                webbrowser.open(info.release_url)
 
         self.app.submit_async(_check())
+        with contextlib.suppress(Exception):
+            self.win.after(150, _poll_result)
 
     async def _download_and_run_update(self, info, expected_sha: str | None) -> None:
         self.app.enqueue_ui("status_msg", f"Downloading v{info.latest_version} installer...")

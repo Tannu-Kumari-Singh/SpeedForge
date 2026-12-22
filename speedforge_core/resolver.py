@@ -264,56 +264,55 @@ class InterfaceAwareResolver(aiohttp.abc.AbstractResolver):
             if ipaddress.ip_address(d).version == (6 if qtype == _DNS_TYPE_AAAA else 4)
         ]
 
-        if dns_candidates:
-            now = time.monotonic()
-            cached = self._cache.get((host, qtype))
-            ips: list[str] = []
-            if cached and now < cached[1]:
-                ips = cached[0]
-            else:
-                for dns_srv in dns_candidates:
-                    try:
-                        found, ttl = await query_dns_over_interface(
-                            host,
-                            self.iface,
-                            dns_srv,
-                            qtype=qtype,
-                            dns_port=self.dns_port,
-                        )
-                        if found:
-                            ips = found
-                            self._cache[(host, qtype)] = (found, now + min(ttl, 300))
-                            break
-                    except Exception:
-                        continue
-
-            if not ips and self.use_doh:
+        now = time.monotonic()
+        cached = self._cache.get((host, qtype))
+        ips: list[str] = []
+        if cached and now < cached[1]:
+            ips = cached[0]
+        elif dns_candidates:
+            for dns_srv in dns_candidates:
                 try:
-                    found, ttl = await query_doh(host, qtype=qtype, endpoint=self.doh_endpoint)
+                    found, ttl = await query_dns_over_interface(
+                        host,
+                        self.iface,
+                        dns_srv,
+                        qtype=qtype,
+                        dns_port=self.dns_port,
+                    )
                     if found:
                         ips = found
                         self._cache[(host, qtype)] = (found, now + min(ttl, 300))
+                        break
                 except Exception:
-                    pass
+                    continue
 
-            if ips:
-                ordered = list(ips)
-                if self.rotate_ips and len(ordered) > 1:
-                    idx = self._rr_index.get(host, 0) % len(ordered)
-                    self._rr_index[host] = idx + 1
-                    ordered = ordered[idx:] + ordered[:idx]
-                res_family = socket.AF_INET6 if qtype == _DNS_TYPE_AAAA else socket.AF_INET
-                return [
-                    {
-                        "hostname": host,
-                        "host": ip,
-                        "port": port,
-                        "family": res_family,
-                        "proto": socket.IPPROTO_TCP,
-                        "flags": socket.AI_NUMERICHOST,
-                    }
-                    for ip in ordered
-                ]
+        if not ips and self.use_doh:
+            try:
+                found, ttl = await query_doh(host, qtype=qtype, endpoint=self.doh_endpoint)
+                if found:
+                    ips = found
+                    self._cache[(host, qtype)] = (found, now + min(ttl, 300))
+            except Exception:
+                pass
+
+        if ips:
+            ordered = list(ips)
+            if self.rotate_ips and len(ordered) > 1:
+                idx = self._rr_index.get(host, 0) % len(ordered)
+                self._rr_index[host] = idx + 1
+                ordered = ordered[idx:] + ordered[:idx]
+            res_family = socket.AF_INET6 if qtype == _DNS_TYPE_AAAA else socket.AF_INET
+            return [
+                {
+                    "hostname": host,
+                    "host": ip,
+                    "port": port,
+                    "family": res_family,
+                    "proto": socket.IPPROTO_TCP,
+                    "flags": socket.AI_NUMERICHOST,
+                }
+                for ip in ordered
+            ]
 
         return await self._fallback.resolve(host, port, family)
 

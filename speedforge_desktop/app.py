@@ -97,10 +97,13 @@ def _read_clipboard_text_win32() -> str:
         opened = True
         if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
             return ""
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
         handle = user32.GetClipboardData(CF_UNICODETEXT)
         if not handle:
             return ""
-        kernel32.GlobalLock.restype = ctypes.c_void_p
         ptr = kernel32.GlobalLock(handle)
         if not ptr:
             return ""
@@ -139,6 +142,8 @@ class SpeedForgeDesktopApp:
         self._stop_flag = threading.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._server_ready = threading.Event()
+        self._daemon_error: BaseException | None = None
+        self._clip_stop = threading.Event()
         self._ui_queue: queue.Queue[tuple[str, object]] = queue.Queue()
         self._speed_history: deque[float] = deque([0.0] * 60, maxlen=60)
         self._last_clip = ""
@@ -240,6 +245,9 @@ class SpeedForgeDesktopApp:
 
         try:
             loop.run_until_complete(_runner())
+        except BaseException as exc:
+            self._daemon_error = exc
+            self._server_ready.set()
         finally:
             loop.close()
 
@@ -549,10 +557,10 @@ class SpeedForgeDesktopApp:
 
         async def _act() -> None:
             job = self.server.jobs.get(jid)
-            if job and job.status in ("queued", "downloading"):
+            if job and job.status in ("queued", "downloading", "waiting_schedule"):
                 if job.stop_event is not None:
                     job.stop_event.set()
-                if job.status == "queued":
+                if job.status in ("queued", "waiting_schedule"):
                     job.status = "paused"
                 self.server._save_queue()
                 self.server._broadcast_snapshot()
@@ -619,6 +627,9 @@ class SpeedForgeDesktopApp:
         jid = self._selected_job_id()
         job = self.server.jobs.get(jid) if jid else None
         if not job or self._root is None:
+            return
+        if job.status in ("downloading", "completed"):
+            self._status_footer.set("Pause active download before changing its save folder.")
             return
         chosen = browse_folder_dialog(job.save_dir or str(self.server.download_dir), parent=self._root)
         if not chosen:
@@ -696,11 +707,13 @@ class SpeedForgeDesktopApp:
             job = self.server.jobs.get(jid)
             if not job:
                 return
-            if job.status == "downloading":
+            if job.status == "downloading" or (job.task is not None and not job.task.done()):
                 job.cancel_requested = True
                 if job.stop_event is not None:
                     job.stop_event.set()
             else:
+                if job.status != "completed":
+                    self.server._cleanup_job_sidecars(job)
                 self.server.jobs.pop(jid, None)
                 self.server._save_queue()
                 self.server._broadcast_snapshot()
@@ -710,10 +723,10 @@ class SpeedForgeDesktopApp:
     def _pause_all(self) -> None:
         async def _act() -> None:
             for job in self.server.jobs.values():
-                if job.status in ("queued", "downloading"):
+                if job.status in ("queued", "downloading", "waiting_schedule"):
                     if job.stop_event is not None:
                         job.stop_event.set()
-                    if job.status == "queued":
+                    if job.status in ("queued", "waiting_schedule"):
                         job.status = "paused"
             self.server._save_queue()
             self.server._broadcast_snapshot()
@@ -946,7 +959,7 @@ class SpeedForgeDesktopApp:
     def _clipboard_watch_loop(self) -> None:
         from .tray import is_downloadable_clipboard_url
 
-        while not self._stop_flag.is_set():
+        while not self._stop_flag.is_set() and not self._clip_stop.is_set():
             if self.clipboard_watch:
                 clip = _read_clipboard_text_win32()
                 if clip and clip != self._last_clip and is_downloadable_clipboard_url(clip):
@@ -1024,6 +1037,7 @@ class SpeedForgeDesktopApp:
                 webview.start(**start_kwargs)
             return True
         except Exception:
+            self._clip_stop.set()
             self._webview_win = None
             return False
 
@@ -1041,16 +1055,25 @@ class SpeedForgeDesktopApp:
         daemon_thread = threading.Thread(target=self._run_daemon_thread, daemon=True)
         daemon_thread.start()
         self._server_ready.wait(timeout=5.0)
+        if self._daemon_error is not None:
+            raise DownloadError(f"Failed to start local queue daemon: {self._daemon_error}") from self._daemon_error
+
+        if self.open_browser:
+            import webbrowser
+
+            webbrowser.open(f"http://127.0.0.1:{self.server.port}/#token={self.server.token}")
 
         with contextlib.suppress(Exception):
             self._start_tray_icon()
 
         try:
             if not self._run_webview():
+                self._clip_stop.set()
                 self._run_tkinter()
         finally:
             self._quitting = True
             self._stop_flag.set()
+            self._clip_stop.set()
             if self._icon is not None:
                 with contextlib.suppress(Exception):
                     self._icon.stop()

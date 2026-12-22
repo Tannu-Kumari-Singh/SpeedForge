@@ -45,7 +45,11 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          if ($tag -match '^v(.+)$') { $ver = $Matches[1] } else { $ver = "1.0.0" }
+          if ($tag -match '^v(.+)$') {
+            $ver = $Matches[1]
+          } else {
+            $ver = (python -c "import tomllib, pathlib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text('utf-8'))['project']['version'])").Trim()
+          }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Build SpeedForge executable, portable ZIP & Windows Installer

@@ -7,6 +7,7 @@ from pathlib import Path
 import time
 
 from .backends import BackendNetworkError, create_backend_session
+from .resolver import InterfaceAwareResolver
 from .models import DEFAULT_USER_AGENT, STREAM_READ_SIZE, DownloadError, InterfaceInfo, ProbeResult
 from .progress import ProgressReporter, resolve_reporter
 from .storage import safe_unlink
@@ -62,6 +63,9 @@ async def download_single_stream(
                 description=f"[cyan]{iface.short_name} ({iface.ip})",
             )
 
+            resolver: InterfaceAwareResolver | None = None
+            if per_iface_dns and not proxy and iface_probe.effective_backend == "aiohttp":
+                resolver = InterfaceAwareResolver(iface, use_doh=use_doh)
             session = create_backend_session(
                 iface_probe.effective_backend,
                 iface=iface,
@@ -69,9 +73,10 @@ async def download_single_stream(
                 ssl_setting=ssl_setting,
                 timeout_sec=timeout_sec,
                 headers=req_headers,
+                resolver=resolver,
                 connect_timeout=15.0,
                 proxy=proxy,
-                per_iface_dns=per_iface_dns,
+                per_iface_dns=per_iface_dns and not proxy,
                 use_doh=use_doh,
             )
             if iface_probe.cookies:
@@ -163,10 +168,18 @@ async def download_single_stream(
                 raise
             except Exception as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
+                # Roll back failed attempt bytes so restart from 0 does not double-count
+                per_iface_bytes[iface.name] = max(0, per_iface_bytes[iface.name] - bytes_written)
                 safe_unlink(part_path)
                 if attempt < max_retries:
-                    await asyncio.sleep(min(1.0 * (attempt + 1), 5.0))
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(stop_event.wait(), timeout=min(1.0 * (attempt + 1), 5.0))
+                    if stop_event.is_set():
+                        raise KeyboardInterrupt()
             finally:
                 await session.close()
+                if resolver is not None:
+                    with contextlib.suppress(Exception):
+                        await resolver.close()
 
     raise DownloadError(f"Single-stream download failed after retries: {last_error}")

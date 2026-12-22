@@ -65,17 +65,28 @@ def parse_iface_caps(specs: list[str] | None) -> dict[str, int]:
     return mapping
 
 
+def _match_iface_key(iface: InterfaceInfo, mapping: dict[str, int] | None) -> int | None:
+    if not mapping:
+        return None
+    ip_low = iface.ip.lower()
+    name_low = iface.name.lower()
+    # Exact IP or exact name pass before substring fallback
+    for key, val in mapping.items():
+        kl = key.lower()
+        if kl == ip_low or kl == name_low:
+            return int(val)
+    for key, val in mapping.items():
+        if key.lower() in name_low:
+            return int(val)
+    return None
+
+
 def resolve_iface_byte_cap(
     iface: InterfaceInfo,
     iface_caps_map: dict[str, int] | None,
 ) -> int | None:
-    if not iface_caps_map:
-        return None
-    for key, val in iface_caps_map.items():
-        kl = key.lower()
-        if kl == iface.ip.lower() or kl in iface.name.lower():
-            return max(1, int(val))
-    return None
+    val = _match_iface_key(iface, iface_caps_map)
+    return max(1, val) if val is not None else None
 
 
 def _effective_state_dir(state_dir: Path | None = None) -> Path:
@@ -154,13 +165,8 @@ def compute_weighted_workers(
     stats_map = stats or {}
 
     def _explicit(iface: InterfaceInfo) -> int | None:
-        if not explicit_map:
-            return None
-        for key, val in explicit_map.items():
-            kl = key.lower()
-            if kl == iface.ip.lower() or kl in iface.name.lower():
-                return max(1, int(val))
-        return None
+        val = _match_iface_key(iface, explicit_map)
+        return max(1, val) if val is not None else None
 
     if len(ifaces) < 2:
         for iface in ifaces:

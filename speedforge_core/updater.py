@@ -44,6 +44,21 @@ def is_newer_version(latest: str, current: str = APP_VERSION) -> bool:
     return tuple(a) > tuple(b)
 
 
+def is_msix_package() -> bool:
+    """Return True when running inside a packaged MSIX / Microsoft Store container."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        length = ctypes.c_uint32(0)
+        rc = ctypes.windll.kernel32.GetCurrentPackageFullName(ctypes.byref(length), None)
+        # APPMODEL_ERROR_NO_PACKAGE == 15700; ERROR_INSUFFICIENT_BUFFER == 122 means packaged
+        return rc == 122 or rc == 0
+    except Exception:
+        return False
+
+
 def get_configured_repo() -> str:
     return os.environ.get("SPEEDFORGE_UPDATE_REPO", GITHUB_REPO).strip() or GITHUB_REPO
 
@@ -88,10 +103,13 @@ def parse_release_payload(payload: dict, current_version: str = APP_VERSION) -> 
         sha_asset_url = next(iter(sha_urls.values()))
 
     expected_sha256: str | None = None
-    # Check release notes for inline SHA256 if no sidecar or parse sidecar when checking live
-    m = re.search(r"\b([a-fA-F0-9]{64})\b", notes)
-    if m:
-        expected_sha256 = m.group(1).lower()
+    # Match strictly on the asset-named line first; only accept a single bare hash when no sidecar exists
+    if asset_name:
+        expected_sha256 = parse_sha256_sidecar_text(notes, asset_name=asset_name)
+    if expected_sha256 is None and sha_asset_url is None:
+        all_hashes = re.findall(r"\b([a-fA-F0-9]{64})\b", notes)
+        if len(all_hashes) == 1:
+            expected_sha256 = all_hashes[0].lower()
 
     return UpdateInfo(
         current_version=current_version,
@@ -163,10 +181,15 @@ def parse_sha256_sidecar_text(text: str, asset_name: str | None = None) -> str |
                 m = re.search(r"\b([a-fA-F0-9]{64})\b", line)
                 if m:
                     return m.group(1).lower()
-    if len(lines) <= 2 or not asset_name:
-        m = re.search(r"\b([a-fA-F0-9]{64})\b", text or "")
-        if m:
-            return m.group(1).lower()
+        # A single bare hash line (no filename column) is accepted for dedicated .sha256 files
+        if len(lines) == 1:
+            m = re.fullmatch(r"([a-fA-F0-9]{64})", lines[0])
+            if m:
+                return m.group(1).lower()
+        return None
+    m = re.search(r"\b([a-fA-F0-9]{64})\b", text or "")
+    if m:
+        return m.group(1).lower()
     return None
 
 
@@ -195,16 +218,18 @@ def fetch_sidecar_sha256_sync(
 
 
 async def resolve_update_sha256(info: UpdateInfo, *, timeout_sec: float = 8.0) -> str | None:
+    if info.sha_asset_url:
+        sidecar = await asyncio.to_thread(
+            fetch_sidecar_sha256_sync,
+            info.sha_asset_url,
+            asset_name=info.asset_name,
+            timeout_sec=timeout_sec,
+        )
+        if sidecar:
+            return sidecar
     if info.expected_sha256:
         return info.expected_sha256.strip().lower()
-    if not info.sha_asset_url:
-        return None
-    return await asyncio.to_thread(
-        fetch_sidecar_sha256_sync,
-        info.sha_asset_url,
-        asset_name=info.asset_name,
-        timeout_sec=timeout_sec,
-    )
+    return None
 
 
 async def download_and_verify_update(
@@ -225,6 +250,10 @@ async def download_and_verify_update(
     out_path = (dest_dir / target_name).resolve()
 
     resolved_sha = (expected_sha256 or await resolve_update_sha256(info, timeout_sec=timeout_sec) or "").strip().lower() or None
+    if not resolved_sha:
+        raise DownloadError(
+            f"Refusing to install unverified update: SHA-256 checksum unavailable for {target_name}"
+        )
 
     from .engine import download_file
 
@@ -233,12 +262,13 @@ async def download_and_verify_update(
         output=str(out_path),
         candidates=candidates,
         overwrite=True,
+        restart=True,
         expected_sha256=resolved_sha,
         reporter=reporter,
         progress_callback=progress_callback,
         quiet=reporter is None,
     )
-    if resolved_sha and not verify_update_sha256(final_path, resolved_sha):
+    if not verify_update_sha256(final_path, resolved_sha):
         safe_unlink(final_path)
         raise DownloadError(f"Update installer SHA-256 verification failed for {final_path.name}")
     return final_path

@@ -373,6 +373,9 @@ def select_canonical_probe(
                 )
             )
             continue
+        if canonical.supports_ranges and not res.supports_ranges:
+            rejected.append((iface, "does not support HTTP byte-range requests (206)"))
+            continue
         if (
             canonical.content_type
             and canonical.content_type != "text/html"

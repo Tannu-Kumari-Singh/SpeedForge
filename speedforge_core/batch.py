@@ -67,17 +67,26 @@ async def run_batch_downloads(
     sem = asyncio.Semaphore(max(1, max_jobs))
     succeeded: list[Path] = []
     failed: list[tuple[str, str]] = []
+    shared_stop = download_kwargs.get("external_stop_event") or asyncio.Event()
+    concurrent = max_jobs > 1
+    from urllib.parse import urlparse
 
     async def _run_one(entry: BatchEntry, idx: int) -> None:
         async with sem:
+            if shared_stop.is_set():
+                return
             rep.log(f"\n[bold cyan][Job {idx}/{len(entries)}][/bold cyan] {entry.url}")
             target_out = entry.output or output_dir
             try:
-                stream_kind = (
-                    "hls"
-                    if force_stream and not entry.url.lower().endswith(".mpd")
-                    else is_stream_manifest(entry.url)
-                )
+                detected_kind = is_stream_manifest(entry.url)
+                path_low = urlparse(entry.url).path.lower()
+                forced_mode = download_kwargs.get("stream_mode")
+                if forced_mode in ("hls", "dash"):
+                    stream_kind = forced_mode
+                elif force_stream:
+                    stream_kind = detected_kind or ("dash" if path_low.endswith(".mpd") else "hls")
+                else:
+                    stream_kind = detected_kind
                 if stream_kind:
                     res_path = await download_stream(
                         url=entry.url,
@@ -95,18 +104,25 @@ async def run_batch_downloads(
                         backend=download_kwargs.get("backend", "auto"),
                         per_iface_dns=download_kwargs.get("per_iface_dns", True),
                         reporter=rep,
-                        external_stop_event=download_kwargs.get("external_stop_event"),
+                        external_stop_event=shared_stop,
                         progress_callback=download_kwargs.get("progress_callback"),
                         proxy=download_kwargs.get("proxy"),
                         use_doh=download_kwargs.get("use_doh", False),
                     )
                 else:
+                    dl_kw = {
+                        k: v
+                        for k, v in download_kwargs.items()
+                        if k not in ("external_stop_event", "stream_mode", "quiet")
+                    }
                     res_path = await download_file(
                         url=entry.url,
                         output=target_out,
                         candidates=candidates,
                         reporter=rep,
-                        **download_kwargs,
+                        external_stop_event=shared_stop,
+                        quiet=True if concurrent else download_kwargs.get("quiet", False),
+                        **dl_kw,
                     )
                 if extract:
                     run_post_actions(res_path, extract=True, extract_dir=extract_dir)

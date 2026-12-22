@@ -325,11 +325,31 @@ async function refresh() {
     }
 
     try {
-      const [ifRes, dlRes, cfgRes] = await Promise.all([
-        apiCall(settings, "/api/interfaces"),
-        apiCall(settings, "/api/downloads"),
-        apiCall(settings, "/api/settings").catch(() => null)
-      ]);
+      let fetchAll;
+      try {
+        fetchAll = await Promise.all([
+          apiCall(settings, "/api/interfaces"),
+          apiCall(settings, "/api/downloads"),
+          apiCall(settings, "/api/settings").catch(() => null)
+        ]);
+      } catch (firstErr) {
+        if (String(firstErr).includes("HTTP 401")) {
+          const paired = await tryNativePair();
+          if (paired) {
+            settings = { ...settings, ...paired };
+            fetchAll = await Promise.all([
+              apiCall(settings, "/api/interfaces"),
+              apiCall(settings, "/api/downloads"),
+              apiCall(settings, "/api/settings").catch(() => null)
+            ]);
+          } else {
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
+      const [ifRes, dlRes, cfgRes] = fetchAll;
 
       badge.textContent = "Online";
       badge.className = "badge online";

@@ -108,6 +108,10 @@ async def watchdog_loop(
     extra_resolvers: list[InterfaceAwareResolver] | None = None,
     progress_callback: Callable[[dict], None] | None = None,
     reporter: ProgressReporter | None = None,
+    proxy: str | None = None,
+    use_doh: bool = False,
+    iface_caps: dict[str, int] | None = None,
+    auto_failover_backend: bool = False,
 ) -> None:
     """Checkpoints metadata, detects hot-plugged NICs, scales BDP workers, and evicts stalls."""
     all_offline_since: float | None = None
@@ -186,12 +190,16 @@ async def watchdog_loop(
                 iface_filters=iface_filters,
                 include_virtual=include_virtual,
                 include_ipv6=include_ipv6,
-                per_iface_dns=per_iface_dns,
+                per_iface_dns=per_iface_dns and not proxy,
                 hotplug_cooldown=hotplug_cooldown,
                 extra_resolvers=resolvers_list,
                 verbose=verbose,
                 reporter=reporter,
                 detect_fn=detect_interfaces,
+                proxy=proxy,
+                use_doh=use_doh,
+                iface_caps=iface_caps,
+                auto_failover_backend=auto_failover_backend,
             )
 
         # 4. Update per-interface rates & evaluate BDP auto-scaling
@@ -221,6 +229,10 @@ async def watchdog_loop(
                             manual_ips=manual_ips,
                             verbose=verbose,
                             reporter=reporter,
+                            auto_failover_backend=auto_failover_backend,
+                            proxy=proxy,
+                            per_iface_dns=per_iface_dns and not proxy,
+                            use_doh=use_doh,
                         )
                     progress.update(
                         iface.task_id,
@@ -740,18 +752,33 @@ async def download_file(
                         iface_filters=iface_filters,
                         include_virtual=include_virtual,
                         include_ipv6=include_ipv6,
-                        per_iface_dns=per_iface_dns,
+                        per_iface_dns=per_iface_dns and not proxy,
                         custom_headers=custom_headers,
                         extra_resolvers=resolvers,
                         progress_callback=progress_callback,
                         reporter=rep,
+                        proxy=proxy,
+                        use_doh=use_doh,
+                        iface_caps=iface_caps,
+                        auto_failover_backend=(backend == "auto"),
                     )
                 )
 
                 # Wait until coordinator completes, stops, or encounters a fatal error
                 await coordinator.finished_event.wait()
-                await watchdog_task
+                for rt in ifaces_rt:
+                    if rt.monitor_task is not None and not rt.monitor_task.done():
+                        rt.monitor_task.cancel()
+                if watchdog_task is not None and not watchdog_task.done():
+                    watchdog_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await watchdog_task
 
+                # Cancel any sleeping/blocked worker slots once finished_event has fired
+                for rt in ifaces_rt:
+                    for t in list(rt.slot_tasks.values()):
+                        if not t.done():
+                            t.cancel()
                 while True:
                     active_tasks = [
                         t
@@ -770,6 +797,21 @@ async def download_file(
             stop_bridge_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await stop_bridge_task
+
+            bg_tasks: list[asyncio.Task] = []
+            if "watchdog_task" in locals() and watchdog_task is not None and not watchdog_task.done():
+                watchdog_task.cancel()
+                bg_tasks.append(watchdog_task)
+            for rt in ifaces_rt:
+                if rt.monitor_task is not None and not rt.monitor_task.done():
+                    rt.monitor_task.cancel()
+                    bg_tasks.append(rt.monitor_task)
+                for t in list(rt.slot_tasks.values()):
+                    if not t.done():
+                        t.cancel()
+                        bg_tasks.append(t)
+            if bg_tasks:
+                await asyncio.gather(*bg_tasks, return_exceptions=True)
 
             with contextlib.suppress(BaseException):
                 await writer.flush()
@@ -792,7 +834,7 @@ async def download_file(
                         meta_path, {**meta_base, "completed_ranges": tracker.to_list()}
                     )
 
-        if stop_event.is_set() and coordinator.fatal_error is None:
+        if stop_event.is_set() and coordinator.fatal_error is None and not tracker.is_complete(total_size):
             pct = (tracker.completed_bytes() / total_size) * 100.0
             rep.log(
                 f"\n[yellow]Download paused at {pct:.1f}%.[/yellow] "

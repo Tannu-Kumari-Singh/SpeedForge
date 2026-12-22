@@ -180,8 +180,12 @@ class AiohttpBackendSession(BackendSession):
                 connector = ProxyConnector.from_url(proxy, limit=limit, ssl=ssl_setting)
             else:
                 self._proxy = proxy.strip()
-                connector = make_connector(
-                    iface, limit=limit, ssl_setting=ssl_setting, resolver=resolver
+                # Do not bind local_addr=(iface.ip, 0) when using an HTTP/HTTPS proxy (fails for localhost proxies)
+                connector = aiohttp.TCPConnector(
+                    limit=limit,
+                    limit_per_host=limit,
+                    ssl=ssl_setting,
+                    enable_cleanup_closed=True,
                 )
         else:
             connector = make_connector(
@@ -449,6 +453,8 @@ class CurlCffiBackendSession(BackendSession):
         impersonate: str = "chrome",
         connect_timeout: float = 15.0,
         proxy: str | None = None,
+        per_iface_dns: bool = False,
+        use_doh: bool = False,
     ) -> None:
         if not is_backend_available("curl_cffi"):
             raise DownloadError(
@@ -460,7 +466,11 @@ class CurlCffiBackendSession(BackendSession):
         # Let impersonate manage default browser User-Agent unless user provided non-default UA
         if clean_headers.get("User-Agent") == DEFAULT_USER_AGENT:
             clean_headers.pop("User-Agent", None)
-        dns_list = [d for d in iface.dns_servers] if iface.dns_servers and not proxy else None
+        dns_list = (
+            [d for d in iface.dns_servers]
+            if per_iface_dns and iface.dns_servers and not proxy
+            else None
+        )
         sess_kw: dict[str, object] = {
             "impersonate": impersonate,
             "verify": ssl_setting,
@@ -475,7 +485,8 @@ class CurlCffiBackendSession(BackendSession):
             sess_kw["proxies"] = {"http": p, "https": p}
         else:
             sess_kw["interface"] = iface.ip
-            sess_kw["dns"] = dns_list
+            if dns_list:
+                sess_kw["dns"] = dns_list
         self._session = AsyncSession(**sess_kw)
 
     @contextlib.asynccontextmanager
@@ -593,5 +604,7 @@ def create_backend_session(
             headers=headers,
             connect_timeout=connect_timeout,
             proxy=proxy,
+            per_iface_dns=per_iface_dns,
+            use_doh=use_doh,
         )
     raise DownloadError(f"Unknown backend {backend_name!r}; expected auto, aiohttp, h2, or curl_cffi")

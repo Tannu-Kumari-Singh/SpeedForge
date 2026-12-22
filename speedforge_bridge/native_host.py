@@ -112,7 +112,10 @@ def _launch_detached_daemon(port: int, script_path: Path | None = None) -> None:
         cmd = [str(_resolve_frozen_cli_executable()), "--server", "--port", str(port)]
     else:
         entry = script_path or (Path(__file__).resolve().parent.parent / "dual_dl.py")
-        cmd = [sys.executable, str(entry), "--server", "--port", str(port)]
+        if entry.exists():
+            cmd = [sys.executable, str(entry), "--server", "--port", str(port)]
+        else:
+            cmd = [sys.executable, "-m", "speedforge_cli.main", "--server", "--port", str(port)]
 
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
@@ -254,8 +257,12 @@ def install_native_host(
         target_cmd = f'"{resolved_exe}" --native-host %*'
     else:
         entry = script_path or (Path(__file__).resolve().parent.parent / "dual_dl.py")
-        resolved_exe = entry
-        target_cmd = f'"{sys.executable}" "{entry}" --native-host %*'
+        if entry.exists():
+            resolved_exe = entry
+            target_cmd = f'"{sys.executable}" "{entry}" --native-host %*'
+        else:
+            resolved_exe = Path(sys.executable)
+            target_cmd = f'"{sys.executable}" -m speedforge_cli.main --native-host %*'
     launcher_path.write_text(f"@echo off\r\n{target_cmd}\r\n", encoding="utf-8")
 
     eff_owner = (owner or _detect_companion_mode()).strip().lower()

@@ -26,6 +26,27 @@ def _set_torrent_param(params, key: str, value) -> None:
         setattr(params, key, value)
 
 
+def _format_listen_addr(ip: str) -> str:
+    return f"[{ip}]:0" if ":" in ip and not ip.startswith("[") else f"{ip}:0"
+
+
+def _fetch_remote_torrent_file(url: str, output_dir: Path) -> Path:
+    import urllib.request
+
+    req = urllib.request.Request(url, headers={"User-Agent": f"SpeedForge/{APP_VERSION}"})
+    try:
+        with urllib.request.urlopen(req, timeout=20.0) as resp:
+            data = resp.read(20 * 1024 * 1024 + 1)
+    except Exception as exc:
+        raise DownloadError(f"Failed to download .torrent metadata: {exc}") from exc
+    if len(data) > 20 * 1024 * 1024:
+        raise DownloadError(".torrent metadata file exceeds 20 MB limit")
+    digest = hashlib.sha1(url.encode("utf-8", errors="ignore")).hexdigest()[:12]
+    meta_file = output_dir / f".speedforge_{digest}.torrent"
+    meta_file.write_bytes(data)
+    return meta_file
+
+
 def _load_torrent_params(lt, target: str, resume_path: Path, output_dir: Path):
     is_magnet = target.lower().startswith("magnet:?")
     if resume_path.exists():
@@ -101,7 +122,7 @@ async def download_torrent(
     iface_list = ",".join(i.ip for i in candidates)
     settings = {
         "user_agent": f"SpeedForge/{APP_VERSION}",
-        "listen_interfaces": ",".join(f"{i.ip}:0" for i in candidates) if candidates else "0.0.0.0:0",
+        "listen_interfaces": ",".join(_format_listen_addr(i.ip) for i in candidates) if candidates else "0.0.0.0:0",
         "alert_mask": getattr(lt.alert.category_t, "storage_notification", 0),
     }
     if iface_list:
@@ -109,7 +130,13 @@ async def download_torrent(
 
     ses = lt.session(settings)
     resume_path = _resume_file_for(output_dir, target)
-    params = _load_torrent_params(lt, target, resume_path, output_dir)
+    local_target = target
+    if target.strip().lower().startswith(("http://", "https://")):
+        local_target = str(await asyncio.to_thread(_fetch_remote_torrent_file, target.strip(), output_dir))
+    try:
+        params = _load_torrent_params(lt, local_target, resume_path, output_dir)
+    except Exception as exc:
+        raise DownloadError(f"Invalid torrent target: {exc}") from exc
     handle = ses.add_torrent(params)
 
     completed = False

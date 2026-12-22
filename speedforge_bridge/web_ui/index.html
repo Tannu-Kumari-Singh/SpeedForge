@@ -1178,12 +1178,12 @@
       }
       if (!resp.ok) {
         const raw = await resp.text();
+        let errMsg = raw || `HTTP ${resp.status}`;
         try {
           const parsed = JSON.parse(raw);
-          throw new Error(parsed.error || raw);
-        } catch {
-          throw new Error(raw || `HTTP ${resp.status}`);
-        }
+          if (parsed && parsed.error) errMsg = String(parsed.error);
+        } catch {}
+        throw new Error(errMsg);
       }
       return resp.json();
     }
@@ -1721,7 +1721,10 @@
           await navigator.clipboard.writeText(job.url);
           toast("URL copied", "ok");
         });
-        if (["queued", "paused", "awaiting_save", "waiting_schedule", "completed"].includes(job.status)) {
+        if (
+          currentHealth.has_folder_picker !== false &&
+          ["queued", "paused", "awaiting_save", "waiting_schedule"].includes(job.status)
+        ) {
           addBtn("Folder", ICONS.folder, async () => {
             const res = await api(`/api/downloads/${job.id}/folder`, {
               method: "POST",
@@ -1764,6 +1767,8 @@
         lbl.style.margin = "0";
         const cb = document.createElement("input");
         cb.type = "checkbox";
+        cb.dataset.name = iface.name;
+        cb.dataset.ip = iface.ip;
         cb.checked = !disabledWebIfaces.has(iface.name.toLowerCase());
         cb.onchange = () => {
           const low = iface.name.toLowerCase();
@@ -1968,12 +1973,9 @@
       }
 
       const allowed = [];
-      for (const lbl of document.querySelectorAll("#webIfaceChecks label")) {
-        const cb = lbl.querySelector("input");
-        const sp = lbl.querySelector("span");
-        if (cb && cb.checked && sp) {
-          const match = lastIfaces.find(i => sp.textContent.startsWith(i.name));
-          if (match) allowed.push(match.name);
+      for (const cb of document.querySelectorAll("#webIfaceChecks input[type='checkbox']")) {
+        if (cb.checked && cb.dataset.name) {
+          allowed.push(cb.dataset.name);
         }
       }
       const totalChecks = document.querySelectorAll("#webIfaceChecks input").length;
@@ -1992,6 +1994,10 @@
               start_now: startNow,
               remember_default,
               ask_where_to_save,
+              mirrors,
+              extract,
+              extract_media,
+              allowed_interfaces: (allowed.length && allowed.length < totalChecks) ? allowed : [],
             }),
           });
           toast(startNow ? "Download started" : "Saved paused", "ok");
@@ -2001,6 +2007,12 @@
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ default_download_dir: save_dir, ask_where_to_save }),
+            });
+          } else if (typeof ask_where_to_save === "boolean" && ask_where_to_save !== Boolean(currentSettings.ask_where_to_save)) {
+            await api("/api/settings", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ask_where_to_save }),
             });
           }
           if (bulkMode) {
@@ -2091,12 +2103,17 @@
           if (data.event === "open_add_modal") {
             openAddModal({ initialUrl: data.url || "" });
           } else if (data.event === "confirm_save" && data.job_id) {
-            const job = lastJobs.find(j => j.id === data.job_id);
-            if (job) openAddModal({ existingJob: job });
-            else refreshOnce().then(() => {
-              const found = lastJobs.find(j => j.id === data.job_id);
-              if (found) openAddModal({ existingJob: found });
-            });
+            const modalOpen = document.getElementById("addModal")?.classList.contains("open");
+            if (!modalOpen) {
+              const job = lastJobs.find(j => j.id === data.job_id);
+              if (job) openAddModal({ existingJob: job });
+              else refreshOnce().then(() => {
+                const found = lastJobs.find(j => j.id === data.job_id);
+                if (found && !document.getElementById("addModal")?.classList.contains("open")) {
+                  openAddModal({ existingJob: found });
+                }
+              });
+            }
           } else if (data.event === "toast" && data.message) {
             toast(data.message, data.kind || "");
           }
@@ -2316,7 +2333,12 @@
       notice.textContent = "Checking GitHub Releases...";
       try {
         const res = await api("/api/updates");
-        if (res.update_available) {
+        if (res.store_managed) {
+          notice.style.color = "#059669";
+          notice.textContent = `Managed by Microsoft Store (v${res.current_version})`;
+          instBtn.style.display = "none";
+          pill.style.display = "none";
+        } else if (res.update_available) {
           notice.style.color = "#B45309";
           notice.textContent = `Update available: v${res.latest_version}`;
           pill.textContent = `Update v${res.latest_version}`;

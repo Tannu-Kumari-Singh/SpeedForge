@@ -45,19 +45,48 @@ def safe_extract_archive(archive_path: Path, dest_dir: Path | None = None) -> Pa
 
     if any(name.endswith(ext) for ext in (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")):
         with tarfile.open(archive_path, "r:*") as tf:
-            for member in tf.getmembers():
-                member_path = (resolved_root / member.name).resolve()
+            members = tf.getmembers()
+            # Track simulated symlink mappings so multi-step symlink chains cannot escape on Python <3.12
+            symlink_map: dict[str, Path] = {}
+            for member in members:
+                parts = Path(member.name).parts
+                cur = resolved_root
+                for part in parts:
+                    cur = cur / part
+                    key = str(cur)
+                    if key in symlink_map:
+                        cur = symlink_map[key]
+                member_path = cur.resolve()
                 if not _is_within_directory(resolved_root, member_path):
                     raise DownloadError(
                         f"Blocked unsafe tar member path (traversal): {member.name}"
                     )
-                if member.issym() or member.islnk():
+                if member.issym():
                     link_target = (member_path.parent / member.linkname).resolve()
                     if not _is_within_directory(resolved_root, link_target):
                         raise DownloadError(
                             f"Blocked unsafe tar symlink target: {member.name} -> {member.linkname}"
                         )
-            tf.extractall(resolved_root)
+                    symlink_map[str(member_path)] = link_target
+                elif member.islnk():
+                    # Hardlink targets in tarfile are relative to the extraction root, NOT member_path.parent
+                    if Path(member.linkname).is_absolute():
+                        raise DownloadError(
+                            f"Blocked unsafe tar hardlink target: {member.name} -> {member.linkname}"
+                        )
+                    link_target = (resolved_root / member.linkname).resolve()
+                    if not _is_within_directory(resolved_root, link_target):
+                        raise DownloadError(
+                            f"Blocked unsafe tar hardlink target: {member.name} -> {member.linkname}"
+                        )
+                elif member.isdev() or member.isfifo():
+                    raise DownloadError(
+                        f"Blocked unsafe tar special file: {member.name}"
+                    )
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(resolved_root, filter="data")
+            else:
+                tf.extractall(resolved_root)
         return target_dir
 
     raise DownloadError(f"Unsupported archive format: {archive_path.name}")
